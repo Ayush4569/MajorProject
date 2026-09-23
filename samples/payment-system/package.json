@@ -1,0 +1,6 @@
+{
+  "name": "payment-system-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sample microservice system for API impact analysis testing"
+}
