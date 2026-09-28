@@ -16,3 +16,6 @@
 # Build output
 /dist
 backend/src/utils/futureplans.ts
+
+.tmp
+test.txt

@@ -1,14 +1,15 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Server, Code, Search, Layers, FileCode, Tag } from 'lucide-react';
+import { Server, Code, Search, Layers, FileCode, Tag, GitCommit } from 'lucide-react';
 
 interface ServiceCatalogViewProps {
   services: any[];
   apis: any[];
+  onProposeChange?: (apiId: string) => void;
 }
 
-export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) {
+export function ServiceCatalogView({ services, apis, onProposeChange }: ServiceCatalogViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedService, setSelectedService] = useState<string>('ALL');
 
@@ -16,7 +17,7 @@ export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) 
     const matchesSearch = 
       api.endpoint.toLowerCase().includes(searchQuery.toLowerCase()) ||
       api.method.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      api.responseFields.some((f: string) => f.toLowerCase().includes(searchQuery.toLowerCase()));
+      (api.responseFields && api.responseFields.some((f: string) => f.toLowerCase().includes(searchQuery.toLowerCase())));
 
     const matchesService = selectedService === 'ALL' || api.serviceId.endsWith(selectedService) || api.serviceId === selectedService;
 
@@ -58,7 +59,7 @@ export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) 
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter APIs by endpoint, method, or field name (e.g. status)..."
+            placeholder="Filter APIs by endpoint, method, or field name (e.g. user.email)..."
             className="w-full pl-9 pr-4 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 text-sm font-mono focus:outline-none focus:border-indigo-500"
           />
         </div>
@@ -125,8 +126,9 @@ export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) 
           <div className="grid grid-cols-1 gap-4">
             {filteredAPIs.map(api => {
               const serviceName = api.serviceId.split(':').pop() || api.serviceId;
+              const fields = api.responseFields || [];
               return (
-                <div key={api.id} className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                <div key={api.id} className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 shadow-lg">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <span className={`px-2.5 py-1 rounded-md text-xs font-mono font-bold border ${getMethodBadgeClass(api.method)}`}>
@@ -137,11 +139,23 @@ export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) 
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-                      <FileCode className="w-3.5 h-3.5 text-indigo-400" />
-                      <span>{serviceName}</span>
-                      <span className="text-slate-600">•</span>
-                      <span>Line {api.lineNumber}</span>
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
+                        <FileCode className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>{serviceName}</span>
+                        <span className="text-slate-600">•</span>
+                        <span>Line {api.lineNumber}</span>
+                      </div>
+
+                      {onProposeChange && (
+                        <button
+                          onClick={() => onProposeChange(api.id)}
+                          className="px-3 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/40 text-xs font-mono font-medium transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+                        >
+                          <GitCommit className="w-3.5 h-3.5" />
+                          Propose Change
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -155,16 +169,20 @@ export function ServiceCatalogView({ services, apis }: ServiceCatalogViewProps) 
                   {/* Discovered Response Fields Badges */}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <span className="text-xs font-mono text-slate-500 flex items-center gap-1">
-                      <Tag className="w-3 h-3 text-slate-400" /> Response Fields:
+                      <Tag className="w-3 h-3 text-slate-400" /> Discovered Response Fields ({fields.length}):
                     </span>
-                    {api.responseFields.map((field: string) => (
-                      <span 
-                        key={field} 
-                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-xs font-mono"
-                      >
-                        .{field}
-                      </span>
-                    ))}
+                    {fields.length > 0 ? (
+                      fields.map((field: string) => (
+                        <span 
+                          key={field} 
+                          className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-xs font-mono"
+                        >
+                          {field}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs font-mono text-slate-500 italic">none detected</span>
+                    )}
                   </div>
                 </div>
               );

@@ -39,6 +39,8 @@ projectsRouter.post('/scan', (req, res) => {
       id: projectId,
       name: projectName,
       path: targetPath,
+      architectureType: graph.architecture.architectureType,
+      architectureReasons: graph.architecture.reasons,
       servicesCount: graph.services.length,
       apisCount: graph.apis.length,
       referencesCount: graph.codeReferences.length,
@@ -50,6 +52,7 @@ projectsRouter.post('/scan', (req, res) => {
     return res.status(201).json({
       success: true,
       project: projectRecord,
+      architecture: graph.architecture,
       services: graph.services,
       apis: graph.apis,
       graph: {
@@ -57,6 +60,7 @@ projectsRouter.post('/scan', (req, res) => {
         edgeCount: graph.edges.length
       }
     });
+
   } catch (error: any) {
     console.error('Scan error:', error);
     return res.status(500).json({ error: error.message || 'Scan failed' });
@@ -78,12 +82,36 @@ projectsRouter.get('/:id', (req, res) => {
   }
 
   const graph = activeGraphs.get(projectId);
+  const projectApis = graph 
+    ? graph.apis 
+    : Array.from(inMemStore.apis.values()).filter(a => a.id.startsWith(projectId) || a.serviceId?.startsWith(projectId));
+  const projectServices = graph
+    ? graph.services
+    : Array.from(inMemStore.services.values()).filter(s => s.id.startsWith(projectId) || s.projectId === projectId);
+  const projectRefs = graph
+    ? graph.codeReferences
+    : Array.from(inMemStore.codeReferences.values()).filter(r => r.projectId === projectId);
+
   res.json({
     success: true,
     project,
-    services: graph ? graph.services : [],
-    apis: graph ? graph.apis : [],
-    codeReferences: graph ? graph.codeReferences : []
+    services: projectServices,
+    apis: projectApis,
+    codeReferences: projectRefs
+  });
+});
+
+// GET /api/projects/:id/apis
+projectsRouter.get('/:id/apis', (req, res) => {
+  const projectId = req.params.id;
+  const graph = activeGraphs.get(projectId);
+  const apis = graph
+    ? graph.apis
+    : Array.from(inMemStore.apis.values()).filter(a => a.id.startsWith(projectId) || a.serviceId?.startsWith(projectId));
+
+  res.json({
+    success: true,
+    apis
   });
 });
 

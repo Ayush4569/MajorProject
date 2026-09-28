@@ -37,26 +37,27 @@ export function DashboardView({ project, onNavigate, onLoadSample, isLoading }: 
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={onLoadSample}
-              disabled={isLoading}
-              className="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm flex items-center gap-2 transition-all shadow-md shadow-indigo-900/30 cursor-pointer"
-            >
-              {isLoading ? 'Scanning Repository...' : 'Load Sample Payment Repo'}
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={onLoadSample}
+                disabled={isLoading}
+                className="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm flex items-center gap-2 transition-all shadow-md shadow-indigo-900/30 cursor-pointer"
+              >
+                {isLoading ? 'Scanning Repository...' : 'Load Sample Payment Repo'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
 
-            <button
-              onClick={() => onNavigate('scanner')}
-              className="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm flex items-center gap-2 transition-all cursor-pointer"
-            >
-              <FolderSearch className="w-4 h-4 text-indigo-400" />
-              Custom Local Path
-            </button>
+              <button
+                onClick={() => onNavigate('scanner')}
+                className="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm flex items-center gap-2 transition-all cursor-pointer"
+              >
+                <FolderSearch className="w-4 h-4 text-indigo-400" />
+                Scan Repo / GitHub
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+
 
       {/* Metrics Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

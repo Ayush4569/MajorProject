@@ -4,6 +4,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import { projectsRouter } from "./routes/projects.js";
 import { impactRouter } from "./routes/impact.js";
+import { githubRouter } from "./routes/github.js";
 
 dotenv.config();
 
@@ -29,7 +30,9 @@ app.get("/health", (req, res) => {
 
 app.use("/api/projects", projectsRouter);
 app.use("/api/impact", impactRouter);
+app.use("/api/github", githubRouter);
 
 app.listen(PORT, () => {
   console.log(`Backend Server is running on port ${PORT}`);
 });
+

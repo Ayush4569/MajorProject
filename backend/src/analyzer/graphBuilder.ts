@@ -2,6 +2,7 @@ import { ScanResult } from './scanner.js';
 import { detectAPIsInFile, DetectedAPI } from './apiDetector.js';
 import { extractDependenciesFromFile, FileAnalysisResult } from './dependencyExtractor.js';
 import { inMemStore } from '../db/index.js';
+import path from 'path';
 
 export interface GraphNode {
   id: string;
@@ -14,11 +15,26 @@ export interface GraphEdge {
   id: string;
   source: string;
   target: string;
-  relationship: 'EXPOSES' | 'CALLS' | 'USES_FIELD' | 'BELONGS_TO';
+
+  relationship:
+    | 'EXPOSES'
+    | 'HAS_FIELD'
+    | 'CALLS'
+    | 'CALLS_API'
+    | 'USES_FIELD'
+    | 'BELONGS_TO'
+    | 'IMPORTS';
+
   metadata: Record<string, any>;
 }
 
 export interface ArchitectureGraph {
+  architecture: {
+    architectureType: 'MONOLITH' | 'MICROSERVICES';
+    confidence: number;
+    reasons: string[];
+    monolithTiersDetected: string[];
+  };
   nodes: GraphNode[];
   edges: GraphEdge[];
   services: any[];
@@ -51,7 +67,7 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
       id: serviceRecord.id,
       label: service.name,
       type: 'SERVICE',
-      metadata: { rootPath: service.rootPath }
+      metadata: { rootPath: service.rootPath, architectureType: scan.architecture.architectureType }
     });
   }
 
@@ -88,15 +104,26 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
           metadata: {}
         });
 
-        // Nodes for Fields
-        for (const field of api.responseFields) {
-          const fieldNodeId = `${api.id}#${field}`;
+        // Nodes for Response Field Paths
+        for (const fieldPath of api.responseFields) {
+          const fieldNodeId = `${api.id}#${fieldPath}`;
           if (!nodes.some(n => n.id === fieldNodeId)) {
             nodes.push({
               id: fieldNodeId,
-              label: `Field: ${field}`,
+              label: `Field: ${fieldPath}`,
               type: 'FIELD',
-              metadata: { apiId: api.id, fieldName: field }
+              metadata: { apiId: api.id, fieldName: fieldPath }
+            });
+          }
+
+          const fieldEdgeId = `edge:${api.id}:HAS_FIELD:${fieldPath}`;
+          if (!edges.some(e => e.id === fieldEdgeId)) {
+            edges.push({
+              id: fieldEdgeId,
+              source: api.id,
+              target: fieldNodeId,
+              relationship: 'HAS_FIELD',
+              metadata: {}
             });
           }
         }
@@ -104,20 +131,83 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
     }
   }
 
-  // Helper matching candidate URL to detected API
-  function findMatchingAPI(urlCandidate: string, httpMethod: string): DetectedAPI | null {
-    const normCandidate = urlCandidate.toLowerCase();
-    for (const api of allAPIs) {
-      const normEndpoint = api.endpoint.toLowerCase();
-      // Simple endpoint matcher (e.g. /payments/123 matches /payments/:id)
-      if (normCandidate.includes('/payments') && normEndpoint.includes('/payments')) {
-        return api;
-      }
-      if (normCandidate.includes(normEndpoint) || normEndpoint.includes(normCandidate.split('?')[0])) {
-        return api;
-      }
+  // Match a consumer URL to an exposed API. Prefer exact normalized endpoint
+  // matches; only use parameter-normalized matching as a fallback.
+  function findMatchingAPI(
+    urlCandidate: string,
+    httpMethod?: string
+  ): DetectedAPI | null {
+
+    const normalize = (value: string) =>
+      value
+        .toLowerCase()
+        .replace(/^https?:\/\/[^\/]+/, '')
+        .replace(/:[a-zA-Z0-9_]+/g, ':id')
+        .replace(/:param\d*/g, ':id')
+        .split('?')[0]
+        .replace(/\/+$/, '') || '/';
+
+    const candidate = normalize(urlCandidate);
+    const method = httpMethod?.toUpperCase();
+
+    const candidates = allAPIs.filter(
+      api =>
+        !method ||
+        api.method.toUpperCase() === method
+    );
+
+    // -------------------------------------------------------
+    // 1. Exact match
+    // -------------------------------------------------------
+
+    const exact = candidates.find(
+      api => normalize(api.endpoint) === candidate
+    );
+
+    if (exact) {
+      return exact;
     }
-    return allAPIs.length > 0 ? allAPIs[0] : null;
+
+    // -------------------------------------------------------
+    // 2. Suffix match
+    //
+    // Frontend:
+    // /auth
+    //
+    // Backend:
+    // /api/auth
+    //
+    // -------------------------------------------------------
+
+    const suffixMatches = candidates
+      .filter(api => {
+
+        const endpoint =
+          normalize(api.endpoint);
+
+        return (
+          candidate === endpoint ||
+          candidate.endsWith(endpoint) ||
+          endpoint.endsWith(candidate)
+        );
+      })
+      .sort(
+        (a, b) =>
+          normalize(b.endpoint).length -
+          normalize(a.endpoint).length
+      );
+
+    if (suffixMatches.length > 0) {
+      return suffixMatches[0];
+    }
+
+    return null;
+  }
+
+  // Map of relativePath -> ScannedFile for resolving intra-file imports
+  const allFilesMap = new Map<string, string>();
+  for (const f of scan.allFiles) {
+    allFilesMap.set(f.relativePath, f.absolutePath);
   }
 
   // 2. Extract Dependencies & Field Usages per File
@@ -133,7 +223,7 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
           id: fileNodeId,
           label: file.relativePath,
           type: 'FILE',
-          metadata: { absolutePath: file.absolutePath, serviceId: sourceServiceId }
+          metadata: { absolutePath: file.absolutePath, serviceId: sourceServiceId, layerRole: file.layerRole }
         });
 
         // Edge: File BELONGS_TO Service
@@ -146,11 +236,60 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
         });
       }
 
-      // Link Calls
+      // Link Internal File Imports
+      if (analysis.imports) {
+        for (const imp of analysis.imports) {
+          if (imp.importedPath.startsWith('.')) {
+            const dir = path.dirname(file.relativePath);
+            const resolvedRel = path.normalize(path.join(dir, imp.importedPath)).replace(/\\/g, '/');
+
+            let targetFileRel: string | null = null;
+            for (const ext of ['', '.ts', '.js', '.tsx', '.jsx', '/index.ts', '/index.js']) {
+              const candidate = resolvedRel + ext;
+              if (allFilesMap.has(candidate)) {
+                targetFileRel = candidate;
+                break;
+              }
+            }
+
+            if (targetFileRel) {
+              const targetNodeId = `file:${targetFileRel}`;
+              const edgeId = `edge:${fileNodeId}:IMPORTS:${targetNodeId}`;
+              if (!edges.some(e => e.id === edgeId)) {
+                edges.push({
+                  id: edgeId,
+                  source: fileNodeId,
+                  target: targetNodeId,
+                  relationship: 'IMPORTS',
+                  metadata: { importedSymbols: imp.importedSymbols, snippet: imp.snippet }
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // Link concrete call sites to the API. This is important for monoliths:
+      // a same-service API call still has a concrete affected file.
       for (const call of analysis.calls) {
         const matchedAPI = findMatchingAPI(call.targetEndpointCandidate, call.httpMethod);
         if (matchedAPI) {
-          // Edge: Service -> CALLS -> Target Service
+          const callEdgeId = `edge:${fileNodeId}:CALLS_API:${matchedAPI.id}:${call.lineNumber}`;
+          if (!edges.some(e => e.id === callEdgeId)) {
+            edges.push({
+              id: callEdgeId,
+              source: fileNodeId,
+              target: matchedAPI.id,
+              relationship: 'CALLS_API',
+              metadata: {
+                endpoint: matchedAPI.endpoint,
+                httpMethod: call.httpMethod,
+                lineNumber: call.lineNumber,
+                snippet: call.snippet
+              }
+            });
+          }
+
           if (matchedAPI.serviceId !== sourceServiceId) {
             const edgeId = `edge:${sourceServiceId}:CALLS:${matchedAPI.serviceId}`;
             if (!edges.some(e => e.id === edgeId)) {
@@ -159,49 +298,105 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
                 source: sourceServiceId,
                 target: matchedAPI.serviceId,
                 relationship: 'CALLS',
-                metadata: { endpoint: matchedAPI.endpoint }
+                metadata: { endpoint: matchedAPI.endpoint, httpMethod: call.httpMethod }
               });
             }
           }
         }
       }
 
-      // Link Field Usages
+      // Link API Context-Bound Field Usages Strictly
       for (const fieldUsage of analysis.fieldUsages) {
-        // Match field to exposed APIs
-        for (const api of allAPIs) {
-          if (api.responseFields.includes(fieldUsage.fieldName)) {
-            const fieldNodeId = `${api.id}#${fieldUsage.fieldName}`;
-            const refId = `ref:${projectId}:${api.id}:${file.relativePath}:${fieldUsage.lineNumber}:${fieldUsage.fieldName}`;
 
-            const refRecord = {
-              id: refId,
-              projectId,
-              serviceId: sourceServiceId,
-              filePath: file.relativePath,
-              lineNumber: fieldUsage.lineNumber,
-              codeSnippet: fieldUsage.snippet,
-              dependencyType: 'USES_FIELD',
-              targetApiId: api.id,
-              targetField: fieldUsage.fieldName
-            };
+        if (
+          fieldUsage.isBoundToApi &&
+          fieldUsage.targetEndpointCandidate
+        ) {
+
+          const matchedAPI =
+            findMatchingAPI(
+              fieldUsage.targetEndpointCandidate,
+              fieldUsage.targetHttpMethod
+            );
+
+          if (!matchedAPI) {
+            continue;
+          }
+
+          const targetFieldPath =
+            fieldUsage.fieldPath ||
+            fieldUsage.fieldName;
+
+          const fieldNodeId =
+            `${matchedAPI.id}#${targetFieldPath}`;
+
+          const refId =
+            `ref:${projectId}:${matchedAPI.id}:${file.relativePath}:${fieldUsage.lineNumber}:${targetFieldPath}`;
+
+          const refRecord = {
+            id: refId,
+            projectId,
+            serviceId: sourceServiceId,
+            filePath: file.relativePath,
+            lineNumber: fieldUsage.lineNumber,
+            codeSnippet: fieldUsage.snippet,
+            dependencyType: 'USES_FIELD',
+            targetApiId: matchedAPI.id,
+            targetField: targetFieldPath
+          };
+
+          if (
+            !allCodeReferences.some(
+              r => r.id === refId
+            )
+          ) {
+
             allCodeReferences.push(refRecord);
-            inMemStore.codeReferences.set(refId, refRecord);
 
-            // Edge: File -> USES_FIELD -> Field Node
-            const edgeId = `edge:${fileNodeId}:USES_FIELD:${fieldNodeId}`;
-            if (!edges.some(e => e.id === edgeId)) {
-              edges.push({
-                id: edgeId,
-                source: fileNodeId,
-                target: fieldNodeId,
-                relationship: 'USES_FIELD',
-                metadata: {
-                  lineNumber: fieldUsage.lineNumber,
-                  snippet: fieldUsage.snippet
-                }
-              });
-            }
+            inMemStore.codeReferences.set(
+              refId,
+              refRecord
+            );
+          }
+
+          if (
+            !nodes.some(
+              n => n.id === fieldNodeId
+            )
+          ) {
+
+            nodes.push({
+              id: fieldNodeId,
+              label: `Field: ${targetFieldPath}`,
+              type: 'FIELD',
+              metadata: {
+                apiId: matchedAPI.id,
+                fieldName: targetFieldPath
+              }
+            });
+          }
+
+          const edgeId =
+            `edge:${fileNodeId}:USES_FIELD:${fieldNodeId}`;
+
+          if (
+            !edges.some(
+              e => e.id === edgeId
+            )
+          ) {
+
+            edges.push({
+              id: edgeId,
+              source: fileNodeId,
+              target: fieldNodeId,
+              relationship: 'USES_FIELD',
+              metadata: {
+                lineNumber:
+                  fieldUsage.lineNumber,
+                snippet:
+                  fieldUsage.snippet
+              }
+            });
           }
         }
       }
@@ -209,6 +404,7 @@ export function buildArchitectureGraph(scan: ScanResult, projectId: string): Arc
   }
 
   return {
+    architecture: scan.architecture,
     nodes,
     edges,
     services: serviceList,

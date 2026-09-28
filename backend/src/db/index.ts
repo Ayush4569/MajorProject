@@ -17,16 +17,20 @@ try {
     connectionString,
     connectionTimeoutMillis: 2000
   });
+  pool.on('error', (err) => {
+    console.warn('⚠️ PostgreSQL pool background error (using in-memory store fallback):', err.message);
+  });
   dbInstance = drizzle(pool, { schema });
 
   try {
-    await pool.connect();
+    const client = await pool.connect();
+    client.release();
     console.log('✅ PostgreSQL database connected successfully');
-  } catch (err) {
-    console.error('❌ Failed to connect to PostgreSQL:', err);
+  } catch (err: any) {
+    console.warn('⚠️ PostgreSQL connection notice (in-memory store active):', err.message || err);
   }
-} catch (err) {
-  console.warn('PostgreSQL database pool initialization warning:', err);
+} catch (err: any) {
+  console.warn('PostgreSQL database pool initialization warning:', err.message || err);
 }
 
 export const db = dbInstance;
