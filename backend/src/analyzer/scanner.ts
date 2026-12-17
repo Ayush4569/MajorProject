@@ -1,8 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import { detectArchitecture, ArchitectureDetectionResult } from './architectureDetector.js';
+import {
+  detectArchitecture,
+  ArchitectureDetectionResult,
+  WorkspaceRole
+} from './architectureDetector.js';
 
-export type MonolithLayerRole = 'ROUTE' | 'CONTROLLER' | 'SERVICE' | 'MODEL' | 'UTILITY';
+export type MonolithLayerRole = 'ROUTE' | 'CONTROLLER' | 'SERVICE' | 'MODEL' | 'UI' | 'HOOK' | 'UTILITY';
 
 export interface ScannedFile {
   relativePath: string;
@@ -17,7 +21,26 @@ export interface DiscoveredService {
   name: string;
   rootPath: string;
   files: ScannedFile[];
-  type: 'express' | 'fastify' | 'generic';
+  type: 'express' | 'fastify' | 'nextjs' | 'react' | 'generic';
+  role?: WorkspaceRole;
+  frameworks?: string[];
+  languages?: string[];
+  tsconfigPath?: string;
+}
+
+export interface UnsupportedFileInfo {
+  relativePath: string;
+  extension: string;
+  language: string;
+  reason: string;
+}
+
+export interface AnalysisCoverage {
+  totalSourceFiles: number;
+  supportedFiles: number;
+  unsupportedFiles: UnsupportedFileInfo[];
+  unsupportedLanguages: string[];
+  warnings: string[];
 }
 
 export interface ScanResult {
@@ -25,6 +48,7 @@ export interface ScanResult {
   architecture: ArchitectureDetectionResult;
   services: DiscoveredService[];
   allFiles: ScannedFile[];
+  analysisCoverage?: AnalysisCoverage;
 }
 
 const IGNORED_DIRS = new Set([
@@ -35,18 +59,46 @@ const IGNORED_DIRS = new Set([
   'build',
   'coverage',
   '.vscode',
-  '.idea'
+  '.idea',
+  '__pycache__',
+  'venv',
+  '.venv',
+  '.turbo'
 ]);
 
 const SUPPORTED_EXTENSIONS = new Set(['.ts', '.js', '.tsx', '.jsx', '.mjs', '.cjs']);
 
+const KNOWN_UNSUPPORTED_LANGS: Record<string, string> = {
+  '.py': 'Python',
+  '.go': 'Go',
+  '.java': 'Java',
+  '.kt': 'Kotlin',
+  '.rs': 'Rust',
+  '.rb': 'Ruby',
+  '.php': 'PHP',
+  '.cs': 'C#',
+  '.graphql': 'GraphQL',
+  '.gql': 'GraphQL',
+  '.proto': 'Protocol Buffers'
+};
+
 function inferLayerRole(relativePath: string): MonolithLayerRole {
   const lower = relativePath.toLowerCase();
-  if (lower.includes('route') || lower.includes('api') || lower.includes('endpoint')) return 'ROUTE';
+  if (lower.includes('route') || lower.includes('/api/') || lower.includes('endpoint')) return 'ROUTE';
   if (lower.includes('controller')) return 'CONTROLLER';
+  if (lower.includes('hook') || /use[A-Z]/.test(path.basename(relativePath))) return 'HOOK';
+  if (lower.includes('component') || lower.includes('pages/') || lower.includes('app/')) return 'UI';
   if (lower.includes('service') || lower.includes('logic')) return 'SERVICE';
   if (lower.includes('model') || lower.includes('entity') || lower.includes('schema') || lower.includes('db')) return 'MODEL';
   return 'UTILITY';
+}
+
+function inferServiceType(frameworks: string[]): DiscoveredService['type'] {
+  if (frameworks.includes('next')) return 'nextjs';
+  if (frameworks.includes('fastify')) return 'fastify';
+  if (frameworks.includes('express')) return 'express';
+  if (frameworks.includes('react') || frameworks.includes('vue') || frameworks.includes('svelte')) return 'react';
+  return 'generic';
 }
 
 export function scanRepository(rootPath: string): ScanResult {
@@ -54,36 +106,28 @@ export function scanRepository(rootPath: string): ScanResult {
     throw new Error(`Repository directory does not exist: ${rootPath}`);
   }
 
-  // 1. Detect Architecture (MONOLITH vs MICROSERVICES)
   const archResult = detectArchitecture(rootPath);
 
   const allFiles: ScannedFile[] = [];
   const servicesMap = new Map<string, DiscoveredService>();
+  const unsupportedFiles: UnsupportedFileInfo[] = [];
+  const unsupportedLangsSet = new Set<string>();
+  let totalSourceFiles = 0;
 
-  const entries = fs.readdirSync(rootPath, { withFileTypes: true });
-
-  if (archResult.architectureType === 'MICROSERVICES') {
-    for (const entry of entries) {
-      if (entry.isDirectory() && !IGNORED_DIRS.has(entry.name)) {
-        const subPath = path.join(rootPath, entry.name);
-        const pkgPath = path.join(subPath, 'package.json');
-        const hasSrc = fs.existsSync(path.join(subPath, 'src')) || fs.readdirSync(subPath).some(f => SUPPORTED_EXTENSIONS.has(path.extname(f)));
-        
-        if (fs.existsSync(pkgPath) || hasSrc) {
-          const serviceName = entry.name;
-          servicesMap.set(serviceName, {
-            id: serviceName,
-            name: serviceName,
-            rootPath: subPath,
-            files: [],
-            type: 'express'
-          });
-        }
-      }
-    }
+  for (const ws of archResult.workspaces || []) {
+    servicesMap.set(ws.id, {
+      id: ws.id,
+      name: ws.name,
+      rootPath: ws.rootPath,
+      files: [],
+      type: inferServiceType(ws.frameworks),
+      role: ws.role,
+      frameworks: ws.frameworks,
+      languages: ws.languages,
+      tsconfigPath: ws.tsconfigPath
+    });
   }
 
-  // Fallback for MONOLITH or single service repository
   if (servicesMap.size === 0) {
     const rootName = path.basename(path.resolve(rootPath)) || 'app';
     servicesMap.set(rootName, {
@@ -91,9 +135,14 @@ export function scanRepository(rootPath: string): ScanResult {
       name: rootName,
       rootPath,
       files: [],
-      type: 'express'
+      type: 'generic',
+      role: 'unknown',
+      frameworks: archResult.detectedFrameworks || [],
+      languages: archResult.detectedLanguages || []
     });
   }
+
+  const seenAbsolutePaths = new Set<string>();
 
   function crawl(currentDir: string, currentService: DiscoveredService) {
     const dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
@@ -106,9 +155,14 @@ export function scanRepository(rootPath: string): ScanResult {
       if (entry.isDirectory()) {
         crawl(fullPath, currentService);
       } else if (entry.isFile()) {
+        if (seenAbsolutePaths.has(fullPath)) continue;
+        seenAbsolutePaths.add(fullPath);
+
         const ext = path.extname(entry.name).toLowerCase();
+        const relativePath = path.relative(rootPath, fullPath).replace(/\\/g, '/');
+
         if (SUPPORTED_EXTENSIONS.has(ext)) {
-          const relativePath = path.relative(rootPath, fullPath);
+          totalSourceFiles++;
           const scannedFile: ScannedFile = {
             relativePath,
             absolutePath: fullPath,
@@ -118,6 +172,16 @@ export function scanRepository(rootPath: string): ScanResult {
           };
           currentService.files.push(scannedFile);
           allFiles.push(scannedFile);
+        } else if (KNOWN_UNSUPPORTED_LANGS[ext]) {
+          totalSourceFiles++;
+          const language = KNOWN_UNSUPPORTED_LANGS[ext];
+          unsupportedLangsSet.add(language);
+          unsupportedFiles.push({
+            relativePath,
+            extension: ext,
+            language,
+            reason: `AST analysis not yet supported for ${language} (${ext})`
+          });
         }
       }
     }
@@ -127,11 +191,26 @@ export function scanRepository(rootPath: string): ScanResult {
     crawl(service.rootPath, service);
   }
 
+  const warnings: string[] = [];
+  if (unsupportedFiles.length > 0) {
+    warnings.push(
+      `${unsupportedFiles.length} source file(s) in [${Array.from(unsupportedLangsSet).join(', ')}] cannot be AST-parsed and are reported under unsupported coverage.`
+    );
+  }
+
   return {
     rootPath,
     architecture: archResult,
     services: Array.from(servicesMap.values()),
-    allFiles
+    allFiles,
+    analysisCoverage: {
+      totalSourceFiles,
+      supportedFiles: allFiles.length,
+      unsupportedFiles,
+      unsupportedLanguages: Array.from(unsupportedLangsSet),
+      warnings
+    }
   };
 }
+
 

@@ -22,6 +22,8 @@ export interface ProposedChangePayload {
   newType?: string;
 }
 
+export type ImpactConfidence = 'CONFIRMED' | 'PROBABLE' | 'UNCERTAIN';
+
 export interface CodeEvidence {
   serviceId: string;
   serviceName: string;
@@ -33,9 +35,17 @@ export interface CodeEvidence {
 
   dependencyType: string;
 
+  provenance?: string;
+
+  confidence: ImpactConfidence;
+
+  confidenceReason: string;
+
   description: string;
 
   isDirect: boolean;
+
+  isUncertain?: boolean;
 }
 
 export interface DependencyPathStep {
@@ -78,6 +88,14 @@ export interface ImpactAnalysisResult {
 
   indirectlyAffectedFiles: string[];
 
+  uncertainFiles?: string[];
+
+  confidenceBreakdown: {
+    confirmed: number;
+    probable: number;
+    uncertain: number;
+  };
+
   dependencyPath: DependencyPathStep[];
 
   evidence: CodeEvidence[];
@@ -117,100 +135,138 @@ export function runImpactAnalysis(
   const indirectlyAffectedFilesSet =
     new Set<string>();
 
+  const uncertainFilesSet =
+    new Set<string>();
+
   const affectedServicesSet =
     new Set<string>();
 
   const evidenceList: CodeEvidence[] = [];
+  const seenEvidence = new Set<string>();
+
+  function pushEvidence(item: CodeEvidence) {
+    const key = `${item.filePath}::${item.lineNumber}::${item.dependencyType}::${item.description}`;
+    if (!seenEvidence.has(key)) {
+      seenEvidence.add(key);
+      evidenceList.push(item);
+    }
+  }
 
   const dependencyPath:
     DependencyPathStep[] = [];
 
   // -------------------------------------------------------
-  // Helper
+  // Helper: distinguish confirmed vs uncertain (wildcard) field matches
   // -------------------------------------------------------
 
-  function fieldMatches(
+  function classifyFieldMatch(
     referencedField?: string
-  ): boolean {
+  ): 'confirmed' | 'uncertain' | 'none' {
 
     if (!targetField) {
-      return true;
+      return 'confirmed';
     }
 
     if (!referencedField) {
-      return false;
+      return 'none';
     }
 
-    // Exact:
-    // user.name
+    const norm = (f: string) => f.replace(/\[\]/g, '').replace(/\[\d+\]/g, '');
+    const normTarget = norm(targetField);
+    const normRef = norm(referencedField);
+
+    // Exact: user.name or items[].name
     if (
-      referencedField === targetField
+      referencedField === targetField ||
+      normRef === normTarget
     ) {
-      return true;
+      return 'confirmed';
     }
 
-    // Nested:
-    // user.name.first
+    // Nested: user.name.first
     if (
-      referencedField.startsWith(
-        `${targetField}.`
-      )
+      referencedField.startsWith(`${targetField}.`) ||
+      normRef.startsWith(`${normTarget}.`)
     ) {
-      return true;
+      return 'confirmed';
     }
 
-    // Wildcard:
-    //
-    // user.*
-    //
-    // matches:
-    // user.name
-    // user.email
-    // user.picture
-    if (
-      referencedField.endsWith('.*')
-    ) {
-
-      const wildcardBase =
-        referencedField.slice(0, -2);
-
-      return (
-        targetField === wildcardBase ||
-        targetField.startsWith(
-          `${wildcardBase}.`
-        )
-      );
+    // Wildcard / Spread forwarding: user.*
+    // Treated as uncertain/manual-verification unless specific fields are traced
+    if (referencedField.endsWith('.*')) {
+      const wildcardBase = norm(referencedField.slice(0, -2));
+      if (
+        normTarget === wildcardBase ||
+        normTarget.startsWith(`${wildcardBase}.`)
+      ) {
+        return 'uncertain';
+      }
     }
 
-    return false;
+    return 'none';
   }
 
   // -------------------------------------------------------
-  // 1. Find direct API references
+  // 1. Find direct API references (confirmed vs uncertain)
   // -------------------------------------------------------
 
-  const references =
-    graph.codeReferences.filter(
-      ref => {
+  const confirmedReferences: typeof graph.codeReferences = [];
+  const uncertainReferences: typeof graph.codeReferences = [];
 
-        if (
-          ref.targetApiId !== apiId
-        ) {
-          return false;
-        }
+  for (const ref of graph.codeReferences) {
+    if (ref.targetApiId !== apiId) continue;
 
-        if (
-          changeType ===
-          'ENDPOINT_REMOVED'
-        ) {
-          return true;
-        }
+    if (changeType === 'ENDPOINT_REMOVED') {
+      confirmedReferences.push(ref);
+      continue;
+    }
 
-        return fieldMatches(
-          ref.targetField
-        );
+    const matchKind = classifyFieldMatch(ref.targetField);
+    if (matchKind === 'confirmed') {
+      confirmedReferences.push(ref);
+    } else if (matchKind === 'uncertain') {
+      uncertainReferences.push(ref);
+    }
+  }
+
+  const references = confirmedReferences;
+
+  // -------------------------------------------------------
+  // 1b. Direct API callers via CALLS_API edges (catches
+  //     ENDPOINT_REMOVED callers without field usages)
+  // -------------------------------------------------------
+
+  const callApiEdges = graph.edges.filter(
+    edge => edge.relationship === 'CALLS_API' && edge.target === apiId
+  );
+
+  for (const edge of callApiEdges) {
+    const callerFileRel = edge.source.replace(/^file:/, '');
+    const callerNode = graph.nodes.find(n => n.id === edge.source);
+    const serviceId = callerNode?.metadata?.serviceId || 'app';
+    const serviceName = serviceId.split(':').pop() || serviceId;
+
+    if (changeType === 'ENDPOINT_REMOVED') {
+      directlyAffectedFilesSet.add(callerFileRel);
+      affectedServicesSet.add(serviceName);
+
+      const alreadyHasRef = references.some(r => r.filePath === callerFileRel);
+      if (!alreadyHasRef) {
+        pushEvidence({
+          serviceId,
+          serviceName,
+          filePath: callerFileRel,
+          lineNumber: edge.metadata?.lineNumber || 1,
+          snippet: edge.metadata?.snippet || `calls ${apiEndpoint}`,
+          dependencyType: 'CALLS_API',
+          confidence: 'CONFIRMED',
+          confidenceReason: 'Direct HTTP call site matched to removed endpoint.',
+          description: `Endpoint '${apiEndpoint}' is removed. This API call will fail.`,
+          isDirect: true
+        });
       }
-    );
+    }
+  }
 
   // -------------------------------------------------------
   // 2. Proposed change
@@ -311,8 +367,17 @@ export function runImpactAnalysis(
         `Endpoint '${apiEndpoint}' is removed. This API dependency will fail.`;
     }
 
-    evidenceList.push({
+    const prov = ref.provenance || 'DIRECT_CALL';
+    const refConfidence: ImpactConfidence =
+      prov === 'DIRECT_CALL' || prov === 'TYPE_ANCHOR' ? 'CONFIRMED' : 'PROBABLE';
+    const refReason =
+      prov === 'TYPE_ANCHOR'
+        ? 'Proven via TypeScript domain type anchor and field access.'
+        : prov === 'DIRECT_CALL'
+          ? 'Direct API call and field access in the same module.'
+          : `Traced via cross-file ${prov.toLowerCase().replace('_', ' ')} dataflow.`;
 
+    pushEvidence({
       serviceId:
         ref.serviceId ||
         'app',
@@ -330,6 +395,12 @@ export function runImpactAnalysis(
 
       dependencyType:
         ref.dependencyType,
+
+      provenance: prov,
+
+      confidence: refConfidence,
+
+      confidenceReason: refReason,
 
       description,
 
@@ -365,12 +436,42 @@ export function runImpactAnalysis(
   }
 
   // -------------------------------------------------------
+  // 3b. Uncertain / Wildcard forwarding references (e.g. ...data.user)
+  // -------------------------------------------------------
+
+  for (const ref of uncertainReferences) {
+    if (directlyAffectedFilesSet.has(ref.filePath)) continue;
+    uncertainFilesSet.add(ref.filePath);
+
+    const serviceName = ref.serviceId
+      ? ref.serviceId.split(':').pop() || ref.serviceId
+      : 'app';
+
+    pushEvidence({
+      serviceId: ref.serviceId || 'app',
+      serviceName,
+      filePath: ref.filePath,
+      lineNumber: ref.lineNumber,
+      snippet: ref.codeSnippet,
+      dependencyType: 'WILDCARD_FORWARDING',
+      provenance: ref.provenance,
+      confidence: 'UNCERTAIN',
+      confidenceReason: 'Object spread or wildcard forwarding; downstream field reads not statically proven.',
+      description: `Uncertain impact: forwards/spreads '${ref.targetField}' — manual verification recommended if downstream consumers are dynamic.`,
+      isDirect: false,
+      isUncertain: true
+    });
+  }
+
+  // -------------------------------------------------------
   // 4. API implementation file
   //
-  // The detected API currently points to the route file.
-  // That means the route itself must be considered directly
-  // affected.
+  // Record the API route implementation as evidence, and only add it to
+  // directlyAffectedFilesSet when ENDPOINT_REMOVED (or for outgoing controller
+  // checks) without fanning out into unrelated shared middleware.
   // -------------------------------------------------------
+
+  const consumerDirectFiles = Array.from(directlyAffectedFilesSet);
 
   if (targetApi) {
 
@@ -410,7 +511,7 @@ export function runImpactAnalysis(
           `The API route defines or exposes the changed API contract.`
       });
 
-      evidenceList.push({
+      pushEvidence({
 
         serviceId:
           targetApi.serviceId,
@@ -433,6 +534,10 @@ export function runImpactAnalysis(
         dependencyType:
           'API_IMPLEMENTATION',
 
+        confidence: 'CONFIRMED',
+
+        confidenceReason: 'Source file defining the modified API endpoint.',
+
         description:
           `API implementation may need modification because its response contract changed.`,
 
@@ -442,143 +547,60 @@ export function runImpactAnalysis(
   }
 
   // -------------------------------------------------------
-  // 5. IMPORTANT:
+  // 5. Scoped import traversal
   //
-  // Follow outgoing imports.
-  //
-  // route
-  //   -> controller
-  //      -> service
-  //         -> repository/model
-  //
-  // This is the structural dependency chain we want.
+  //    Traverse INCOMING IMPORTS starting ONLY from confirmed consumer
+  //    files (e.g. paymentService.ts -> paymentController.ts -> payment.ts).
+  //    Do NOT fan out from the API route's shared middleware into unrelated routes.
   // -------------------------------------------------------
 
-  const fileQueue =
-    Array.from(
-      directlyAffectedFilesSet
+  const fileQueue = Array.from(consumerDirectFiles);
+  const visitedFiles = new Set<string>(directlyAffectedFilesSet);
+
+  while (fileQueue.length > 0) {
+    const currentFileRel = fileQueue.shift()!;
+    const currentFileNodeId = `file:${currentFileRel}`;
+
+    const incomingEdges = graph.edges.filter(
+      edge => edge.relationship === 'IMPORTS' && edge.target === currentFileNodeId
     );
 
-  const visitedFiles =
-    new Set<string>(
-      directlyAffectedFilesSet
-    );
+    for (const edge of incomingEdges) {
+      const neighborFileRel = edge.source.replace(/^file:/, '');
 
-  while (
-    fileQueue.length > 0
-  ) {
-
-    const currentFileRel =
-      fileQueue.shift()!;
-
-    const currentFileNodeId =
-      `file:${currentFileRel}`;
-
-    // OUTGOING IMPORTS
-    //
-    // current file -> imported file
-    const importedEdges =
-      graph.edges.filter(
-        edge =>
-          edge.relationship ===
-            'IMPORTS' &&
-          edge.source ===
-            currentFileNodeId
-      );
-
-    for (
-      const edge of importedEdges
-    ) {
-
-      const importedFileRel =
-        edge.target.replace(
-          /^file:/,
-          ''
-        );
-
-      if (
-        visitedFiles.has(
-          importedFileRel
-        )
-      ) {
+      if (visitedFiles.has(neighborFileRel)) {
         continue;
       }
 
-      visitedFiles.add(
-        importedFileRel
-      );
+      visitedFiles.add(neighborFileRel);
+      indirectlyAffectedFilesSet.add(neighborFileRel);
+      fileQueue.push(neighborFileRel);
 
-      indirectlyAffectedFilesSet.add(
-        importedFileRel
-      );
+      const neighborNode = graph.nodes.find(node => node.id === edge.source);
+      const serviceId = neighborNode?.metadata?.serviceId || 'app';
+      const serviceName = serviceId.split(':').pop() || 'app';
 
-      fileQueue.push(
-        importedFileRel
-      );
+      affectedServicesSet.add(serviceName);
 
-      const targetNode =
-        graph.nodes.find(
-          node =>
-            node.id ===
-            edge.target
-        );
-
-      const serviceId =
-        targetNode?.metadata?.serviceId ||
-        'app';
-
-      const serviceName =
-        serviceId
-          .split(':')
-          .pop() ||
-        'app';
-
-      affectedServicesSet.add(
-        serviceName
-      );
-
-      evidenceList.push({
-
+      pushEvidence({
         serviceId,
-
         serviceName,
-
-        filePath:
-          importedFileRel,
-
-        lineNumber:
-          edge.metadata?.lineNumber ||
-          1,
-
-        snippet:
-          edge.metadata?.snippet ||
-          `imports ${importedFileRel}`,
-
-        dependencyType:
-          'IMPORTS',
-
-        description:
-          `Indirect impact: '${currentFileRel}' imports '${importedFileRel}'.`,
-
+        filePath: neighborFileRel,
+        lineNumber: edge.metadata?.lineNumber || 1,
+        snippet: edge.metadata?.snippet || `imports ${currentFileRel}`,
+        dependencyType: 'IMPORTS',
+        confidence: 'PROBABLE',
+        confidenceReason: `Module imports '${currentFileRel}' which consumes the affected field.`,
+        description: `Indirect impact: '${neighborFileRel}' imports '${currentFileRel}'.`,
         isDirect: false
       });
 
       dependencyPath.push({
-
-        step:
-          stepCounter++,
-
-        from:
-          `File: ${currentFileRel}`,
-
-        to:
-          `Indirect File: ${importedFileRel}`,
-
-        relationship:
-          'IMPORTS',
-
-        description:
-          `${currentFileRel} depends on ${importedFileRel}.`
+        step: stepCounter++,
+        from: `File: ${currentFileRel}`,
+        to: `Indirect File: ${neighborFileRel}`,
+        relationship: 'IMPORTS',
+        description: `${neighborFileRel} imports ${currentFileRel}.`
       });
     }
   }
@@ -682,6 +704,11 @@ export function runImpactAnalysis(
       indirectlyAffectedFilesSet
     );
 
+  const uncertainFiles =
+    Array.from(
+      uncertainFilesSet
+    );
+
   const allAffectedFiles =
     Array.from(
       new Set([
@@ -754,6 +781,12 @@ export function runImpactAnalysis(
   const reportId =
     `impact_${Date.now()}`;
 
+  const confidenceBreakdown = {
+    confirmed: evidenceList.filter(e => e.confidence === 'CONFIRMED').length,
+    probable: evidenceList.filter(e => e.confidence === 'PROBABLE').length,
+    uncertain: evidenceList.filter(e => e.confidence === 'UNCERTAIN').length
+  };
+
   const result:
     ImpactAnalysisResult = {
 
@@ -785,6 +818,10 @@ export function runImpactAnalysis(
     directlyAffectedFiles,
 
     indirectlyAffectedFiles,
+
+    uncertainFiles,
+
+    confidenceBreakdown,
 
     dependencyPath,
 

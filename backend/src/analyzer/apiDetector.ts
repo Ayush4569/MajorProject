@@ -1,6 +1,12 @@
 import ts from 'typescript';
 import fs from 'fs';
 import path from 'path';
+import {
+  SchemaNode,
+  inferSchemaFromExpression,
+  mergeSchemas,
+  flattenSchemaToDotPaths
+} from './schemaInference.js';
 
 export interface DetectedAPI {
   id: string;
@@ -8,19 +14,203 @@ export interface DetectedAPI {
   endpoint: string;
   method: string;
   responseFields: string[];
+  resSchema?: SchemaNode;
   responseType?: 'json' | 'text' | 'empty';
+  framework?: 'express' | 'fastify' | 'nextjs' | 'generic';
+  contractSource?: 'OPENAPI' | 'ZOD' | 'AST_TYPECHECKER' | 'AST_LITERAL';
   filePath: string;
   lineNumber: number;
   snippet: string;
 }
 
 const ROUTE_METHODS = new Set(['get', 'post', 'put', 'delete', 'patch', 'all', 'head']);
+const NEXTJS_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']);
 
-const IGNORED_OPTION_PROPERTIES = new Set([
-  'extended', 'credentials', 'allowedheaders', 'methods', 'origin', 
-  'responsetime', 'recursive', 'flags', 'stream', 'date', 'url', 
-  'method', 'use', 'listen', 'next', 'express', 'cors', 'morgan'
-]);
+/**
+ * Create a TypeScript Program for a workspace so TypeChecker can resolve
+ * interfaces, return types, and cross-file symbols.
+ */
+export function createWorkspaceProgram(
+  filePaths: string[],
+  tsconfigPath?: string
+): ts.Program | null {
+  if (filePaths.length === 0) return null;
+  try {
+    const compilerOptions: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      allowJs: true,
+      checkJs: false,
+      noEmit: true,
+      skipLibCheck: true,
+      esModuleInterop: true,
+      lib: ['lib.es2022.d.ts'],
+      types: []
+    };
+
+    if (tsconfigPath && fs.existsSync(tsconfigPath)) {
+      const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+      if (!configFile.error && configFile.config) {
+        const parsed = ts.parseJsonConfigFileContent(
+          configFile.config,
+          ts.sys,
+          path.dirname(tsconfigPath)
+        );
+        Object.assign(compilerOptions, parsed.options, {
+          allowJs: true,
+          noEmit: true,
+          skipLibCheck: true,
+          lib: ['lib.es2022.d.ts'],
+          types: []
+        });
+      }
+    }
+
+    const host = ts.createCompilerHost(compilerOptions);
+    const origGetSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
+      const norm = fileName.replace(/\\/g, '/');
+      if (norm.includes('/node_modules/') && !norm.includes('/typescript/lib/')) {
+        return undefined;
+      }
+      return origGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
+    };
+
+    return ts.createProgram(filePaths, compilerOptions, host);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve `app.use('/prefix', router)` and `router.use('/prefix', subRouter)` across files
+ * to map each router file's absolutePath to its mounted route prefix(es).
+ */
+export function buildRouterMountMap(
+  filePaths: string[],
+  program?: ts.Program | null
+): Map<string, string[]> {
+  const mountMap = new Map<string, string[]>();
+  const directMounts: Array<{ sourceFile: string; prefix: string; targetFile: string }> = [];
+
+  for (const fp of filePaths) {
+    if (!fs.existsSync(fp)) continue;
+    const sf =
+      program?.getSourceFile(fp) ||
+      ts.createSourceFile(fp, fs.readFileSync(fp, 'utf-8'), ts.ScriptTarget.Latest, true);
+
+    const importBindings = new Map<string, string>();
+
+    function collectImports(n: ts.Node) {
+      if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
+        const modPath = n.moduleSpecifier.text;
+        if (n.importClause?.name) {
+          importBindings.set(n.importClause.name.text, modPath);
+        }
+        if (n.importClause?.namedBindings) {
+          if (ts.isNamedImports(n.importClause.namedBindings)) {
+            for (const el of n.importClause.namedBindings.elements) {
+              importBindings.set(el.name.text, modPath);
+            }
+          } else if (ts.isNamespaceImport(n.importClause.namedBindings)) {
+            importBindings.set(n.importClause.namedBindings.name.text, modPath);
+          }
+        }
+      } else if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer)) {
+        const call = n.initializer;
+        if (
+          ts.isIdentifier(call.expression) &&
+          call.expression.text === 'require' &&
+          call.arguments.length > 0 &&
+          ts.isStringLiteral(call.arguments[0])
+        ) {
+          const modPath = call.arguments[0].text;
+          if (ts.isIdentifier(n.name)) {
+            importBindings.set(n.name.text, modPath);
+          } else if (ts.isObjectBindingPattern(n.name)) {
+            for (const el of n.name.elements) {
+              if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+                importBindings.set(el.name.text, modPath);
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, collectImports);
+    }
+    collectImports(sf);
+
+    function collectUses(n: ts.Node) {
+      if (
+        ts.isCallExpression(n) &&
+        ts.isPropertyAccessExpression(n.expression) &&
+        n.expression.name.text === 'use' &&
+        n.arguments.length >= 2
+      ) {
+        const prefixArg = n.arguments[0];
+        if (ts.isStringLiteral(prefixArg) || ts.isNoSubstitutionTemplateLiteral(prefixArg)) {
+          const prefix = prefixArg.text;
+          for (let i = 1; i < n.arguments.length; i++) {
+            const routerArg = n.arguments[i];
+            if (ts.isIdentifier(routerArg)) {
+              const modSpec = importBindings.get(routerArg.text);
+              if (modSpec && modSpec.startsWith('.')) {
+                const resolved = resolveFilePath(path.dirname(fp), modSpec);
+                if (resolved) {
+                  directMounts.push({ sourceFile: fp, prefix, targetFile: resolved });
+                }
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, collectUses);
+    }
+    collectUses(sf);
+  }
+
+  // BFS propagate prefixes from root mount points
+  const queue: Array<{ file: string; prefix: string }> = [];
+  const targetFiles = new Set(directMounts.map(m => m.targetFile));
+  for (const m of directMounts) {
+    if (!directMounts.some(other => other.targetFile === m.sourceFile)) {
+      queue.push({ file: m.targetFile, prefix: m.prefix });
+    }
+  }
+  // Fallback if cycle or all are targets
+  if (queue.length === 0) {
+    for (const m of directMounts) {
+      queue.push({ file: m.targetFile, prefix: m.prefix });
+    }
+  }
+
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const { file, prefix } = queue.shift()!;
+    const key = `${file}::${prefix}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+
+    const existing = mountMap.get(file) || [];
+    if (!existing.includes(prefix)) {
+      existing.push(prefix);
+      mountMap.set(file, existing);
+    }
+
+    for (const child of directMounts) {
+      if (child.sourceFile === file) {
+        queue.push({
+          file: child.targetFile,
+          prefix: joinRoutePaths(prefix, child.prefix)
+        });
+      }
+    }
+  }
+
+  void targetFiles;
+  return mountMap;
+}
 
 // Helper: resolve clean candidate file path from import/require specifier
 function resolveFilePath(dir: string, importPath: string): string | null {
@@ -83,17 +273,24 @@ export function detectAPIsInFile(
   filePath: string,
   serviceId: string,
   routePrefix: string = '',
-  stableFilePath: string = filePath
+  stableFilePath: string = filePath,
+  program?: ts.Program | null
 ): DetectedAPI[] {
   if (!fs.existsSync(filePath)) return [];
   let sourceFile: ts.SourceFile;
   try {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+    const fromProg = program?.getSourceFile(filePath);
+    if (fromProg) {
+      sourceFile = fromProg;
+    } else {
+      const content = fs.readFileSync(filePath, 'utf-8');
+      sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+    }
   } catch (err) {
     return [];
   }
 
+  const checker = program?.getTypeChecker();
   const detectedAPIs: DetectedAPI[] = [];
   const sourceText = sourceFile.getFullText();
   const lines = sourceText.split('\n');
@@ -101,66 +298,6 @@ export function detectAPIsInFile(
   function getLineNumber(pos: number): number {
     const { line } = sourceFile!.getLineAndCharacterOfPosition(pos);
     return line + 1;
-  }
-
-  // Helper: Extract dot-paths from ObjectLiteralExpression
-  function extractDotPathsFromObjectLiteral(
-    objNode: ts.ObjectLiteralExpression,
-    fieldsSet: Set<string>,
-    prefix: string = '',
-    scopeNode: ts.Node = sourceFile!
-  ) {
-    for (const prop of objNode.properties) {
-      if (ts.isPropertyAssignment(prop)) {
-        let key = '';
-        if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) {
-          key = prop.name.text;
-        }
-        if (!key || IGNORED_OPTION_PROPERTIES.has(key.toLowerCase())) continue;
-
-        const fieldPath = prefix ? `${prefix}.${key}` : key;
-        fieldsSet.add(fieldPath);
-
-        if (ts.isObjectLiteralExpression(prop.initializer)) {
-          extractDotPathsFromObjectLiteral(prop.initializer, fieldsSet, fieldPath, scopeNode);
-        } else if (ts.isIdentifier(prop.initializer)) {
-          const varName = prop.initializer.text;
-          findAndExtractVariableObject(scopeNode, varName, fieldsSet, fieldPath);
-        }
-      } else if (ts.isShorthandPropertyAssignment(prop)) {
-        const key = prop.name.text;
-        if (IGNORED_OPTION_PROPERTIES.has(key.toLowerCase())) continue;
-
-        const fieldPath = prefix ? `${prefix}.${key}` : key;
-        fieldsSet.add(fieldPath);
-
-        findAndExtractVariableObject(scopeNode, key, fieldsSet, fieldPath);
-      } else if (ts.isSpreadAssignment(prop) && ts.isIdentifier(prop.expression)) {
-        const varName = prop.expression.text;
-        findAndExtractVariableObject(scopeNode, varName, fieldsSet, prefix);
-      }
-    }
-  }
-
-  // Helper: Trace variable declarations (e.g. const user = { id, name }; res.json({ user });)
-  function findAndExtractVariableObject(
-    scopeNode: ts.Node,
-    varName: string,
-    fieldsSet: Set<string>,
-    prefix: string = ''
-  ): boolean {
-    let found = false;
-    function visit(n: ts.Node) {
-      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === varName) {
-        if (n.initializer && ts.isObjectLiteralExpression(n.initializer)) {
-          extractDotPathsFromObjectLiteral(n.initializer, fieldsSet, prefix, scopeNode);
-          found = true;
-        }
-      }
-      ts.forEachChild(n, visit);
-    }
-    visit(scopeNode);
-    return found;
   }
 
   // Extract response fields from successful API responses only.
@@ -183,12 +320,12 @@ export function detectAPIsInFile(
 
   function findResponseDetailsInNode(
     handlerNode: ts.Node,
-    fieldsSet: Set<string>,
     targetSourceFile: ts.SourceFile = sourceFile!
-  ): { type: 'json' | 'text' | 'empty' } {
+  ): { type: 'json' | 'text' | 'empty'; schema: SchemaNode; fields: string[] } {
     let responseType: 'json' | 'text' | 'empty' = 'empty';
     const successfulResponses: ts.CallExpression[] = [];
     const unknownStatusResponses: ts.CallExpression[] = [];
+    const schemas: SchemaNode[] = [];
 
     function collect(n: ts.Node) {
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
@@ -200,6 +337,12 @@ export function detectAPIsInFile(
           } else {
             unknownStatusResponses.push(n);
           }
+        } else if (methodName === 'sendstatus' && n.arguments.length === 1 && ts.isNumericLiteral(n.arguments[0])) {
+          const code = Number(n.arguments[0].text);
+          if (code === 204) {
+            responseType = 'empty';
+            schemas.push({ type: 'empty' });
+          }
         }
       }
       ts.forEachChild(n, collect);
@@ -207,55 +350,48 @@ export function detectAPIsInFile(
 
     collect(handlerNode);
 
-    // Prefer explicitly successful responses. Only fall back to responses without
-    // an explicit status when no 2xx response was found.
     const responseNodes = successfulResponses.length > 0
       ? successfulResponses
       : unknownStatusResponses;
 
-    function extractResponse(call: ts.CallExpression) {
-      if (call.arguments.length === 0) return;
+    for (const call of responseNodes) {
+      if (call.arguments.length === 0) continue;
       const arg = call.arguments[0];
+      const inferred = inferSchemaFromExpression(arg, handlerNode, targetSourceFile, checker);
 
-      if (ts.isObjectLiteralExpression(arg)) {
-        responseType = 'json';
-        extractDotPathsFromObjectLiteral(arg, fieldsSet, '', handlerNode);
-      } else if (ts.isIdentifier(arg)) {
-        responseType = 'json';
-        const varName = arg.text;
-        const before = fieldsSet.size;
-        const extracted = findAndExtractVariableObject(handlerNode, varName, fieldsSet, '');
-        if (!extracted) {
-          findAndExtractVariableObject(targetSourceFile, varName, fieldsSet, '');
-        }
-        // Keep the variable itself as a response field only when it actually
-        // resolves to an object. This avoids phantom fields from failed lookup.
-        if (fieldsSet.size === before) fieldsSet.delete(varName);
-      } else if (
-        ts.isStringLiteral(arg) ||
-        ts.isNoSubstitutionTemplateLiteral(arg) ||
-        ts.isTemplateExpression(arg) ||
-        ts.isNumericLiteral(arg)
+      if (
+        inferred.type === 'string' &&
+        (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg) || ts.isTemplateExpression(arg))
       ) {
-        responseType = 'text';
+        if (responseType === 'empty') responseType = 'text';
+        schemas.push(inferred);
+      } else if (inferred.type === 'number' && ts.isNumericLiteral(arg)) {
+        if (responseType === 'empty') responseType = 'text';
+        schemas.push(inferred);
+      } else if (inferred.type !== 'empty') {
+        responseType = 'json';
+        schemas.push(inferred);
       }
     }
 
-    for (const response of responseNodes) extractResponse(response);
-
-    // Handle return { ... } only when the handler does not use res.json/send.
+    // Handle return { ... } or return NextResponse.json(...) only when no res.json/send was found
     if (responseNodes.length === 0) {
       function inspectReturn(n: ts.Node) {
-        if (ts.isReturnStatement(n) && n.expression && ts.isObjectLiteralExpression(n.expression)) {
-          responseType = 'json';
-          extractDotPathsFromObjectLiteral(n.expression, fieldsSet, '', handlerNode);
+        if (ts.isReturnStatement(n) && n.expression) {
+          const inferred = inferSchemaFromExpression(n.expression, handlerNode, targetSourceFile, checker);
+          if (inferred.type === 'object' || inferred.type === 'array' || inferred.type === 'union') {
+            responseType = 'json';
+            schemas.push(inferred);
+          }
         }
         ts.forEachChild(n, inspectReturn);
       }
       inspectReturn(handlerNode);
     }
 
-    return { type: responseType };
+    const mergedSchema = mergeSchemas(schemas);
+    const fields = flattenSchemaToDotPaths(mergedSchema);
+    return { type: responseType, schema: mergedSchema, fields };
   }
 
   // Comprehensive Controller Resolver: handles local declarations, ESM named/default/namespace imports, CommonJS requires
@@ -470,6 +606,7 @@ export function detectAPIsInFile(
             const endpoint = joinRoutePaths(routePrefix, localEndpoint);
             const httpMethod = methodName.toUpperCase();
             const responseFieldsSet = new Set<string>();
+            const schemas: SchemaNode[] = [];
             let finalResponseType: 'json' | 'text' | 'empty' = 'empty';
 
             for (let i = 1; i < node.arguments.length; i++) {
@@ -477,17 +614,17 @@ export function detectAPIsInFile(
 
               const resolved = resolveControllerNode(arg);
               if (resolved) {
-                const details = findResponseDetailsInNode(resolved.node, responseFieldsSet, resolved.file);
+                const details = findResponseDetailsInNode(resolved.node, resolved.file);
                 if (details.type !== 'empty') finalResponseType = details.type;
+                if (details.schema.type !== 'empty') schemas.push(details.schema);
+                for (const f of details.fields) responseFieldsSet.add(f);
               }
             }
 
+            const resSchema = mergeSchemas(schemas);
             const responseFields = Array.from(responseFieldsSet);
             const pos = node.getStart(sourceFile!);
             const lineNumber = getLineNumber(pos);
-            // The endpoint alone is not a unique identity. Multiple routers can
-            // legitimately expose the same local route such as POST '/'.
-            // Include the source file + route line so every detected API is unique.
             const apiId = `${serviceId}:${httpMethod}:${endpoint}:${stableFilePath}:${lineNumber}`;
             const lineText = lines[lineNumber - 1] || node.getText(sourceFile!).split('\n')[0];
 
@@ -497,7 +634,9 @@ export function detectAPIsInFile(
               endpoint,
               method: httpMethod,
               responseFields,
+              resSchema,
               responseType: finalResponseType,
+              framework: 'express',
               filePath,
               lineNumber,
               snippet: lineText.trim()
@@ -508,6 +647,65 @@ export function detectAPIsInFile(
     }
 
     ts.forEachChild(node, visit);
+  }
+
+  // Next.js App Router API detection: app/api/**/route.{ts,js,tsx,jsx}
+  const normalizedPath = filePath.replace(/\\/g, '/');
+  const nextAppMatch = normalizedPath.match(/\/app(\/api(?:\/.*)?)\/route\.(ts|js|tsx|jsx)$/);
+  if (nextAppMatch) {
+    const rawEndpoint = nextAppMatch[1]
+      .replace(/\/\[\.\.\.([^\]]+)\]/g, '/:$1')
+      .replace(/\/\[([^\]]+)\]/g, '/:$1');
+    const endpoint = joinRoutePaths(routePrefix, rawEndpoint || '/api');
+
+    function visitNextExports(n: ts.Node) {
+      const hasExport =
+        ts.canHaveModifiers(n) &&
+        ts.getModifiers(n)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+
+      if (hasExport && ts.isFunctionDeclaration(n) && n.name && NEXTJS_HTTP_METHODS.has(n.name.text)) {
+        const httpMethod = n.name.text;
+        const details = findResponseDetailsInNode(n, sourceFile!);
+        const lineNumber = getLineNumber(n.getStart(sourceFile!));
+        detectedAPIs.push({
+          id: `${serviceId}:${httpMethod}:${endpoint}:${stableFilePath}:${lineNumber}`,
+          serviceId,
+          endpoint,
+          method: httpMethod,
+          responseFields: details.fields,
+          resSchema: details.schema,
+          responseType: details.type,
+          framework: 'nextjs',
+          filePath,
+          lineNumber,
+          snippet: (lines[lineNumber - 1] || '').trim()
+        });
+      } else if (hasExport && ts.isVariableStatement(n)) {
+        for (const decl of n.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && NEXTJS_HTTP_METHODS.has(decl.name.text) && decl.initializer) {
+            const httpMethod = decl.name.text;
+            const details = findResponseDetailsInNode(decl.initializer, sourceFile!);
+            const lineNumber = getLineNumber(decl.getStart(sourceFile!));
+            detectedAPIs.push({
+              id: `${serviceId}:${httpMethod}:${endpoint}:${stableFilePath}:${lineNumber}`,
+              serviceId,
+              endpoint,
+              method: httpMethod,
+              responseFields: details.fields,
+              resSchema: details.schema,
+              responseType: details.type,
+              framework: 'nextjs',
+              filePath,
+              lineNumber,
+              snippet: (lines[lineNumber - 1] || '').trim()
+            });
+          }
+        }
+      }
+      ts.forEachChild(n, visitNextExports);
+    }
+    visitNextExports(sourceFile);
+    return detectedAPIs;
   }
 
   visit(sourceFile);

@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Server, Code, Search, Layers, FileCode, Tag, GitCommit } from 'lucide-react';
+import { Server, Search, FileCode, Tag, GitCommit, Layers } from 'lucide-react';
+import { StaggerGrid, StaggerItem, SurfaceCard } from './MotionPrimitives';
 
 interface ServiceCatalogViewProps {
   services: any[];
@@ -13,181 +14,222 @@ export function ServiceCatalogView({ services, apis, onProposeChange }: ServiceC
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedService, setSelectedService] = useState<string>('ALL');
 
-  const filteredAPIs = apis.filter(api => {
-    const matchesSearch = 
+  const filteredAPIs = apis.filter((api) => {
+    const matchesSearch =
       api.endpoint.toLowerCase().includes(searchQuery.toLowerCase()) ||
       api.method.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (api.responseFields && api.responseFields.some((f: string) => f.toLowerCase().includes(searchQuery.toLowerCase())));
+      (api.responseFields &&
+        api.responseFields.some((f: string) => f.toLowerCase().includes(searchQuery.toLowerCase())));
 
-    const matchesService = selectedService === 'ALL' || api.serviceId.endsWith(selectedService) || api.serviceId === selectedService;
+    const matchesService =
+      selectedService === 'ALL' || api.serviceId.endsWith(selectedService) || api.serviceId === selectedService;
 
     return matchesSearch && matchesService;
   });
 
-  const getMethodBadgeClass = (method: string) => {
+  const getMethodAccent = (method: string) => {
     switch (method.toUpperCase()) {
       case 'GET':
-        return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30';
+        return {
+          badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+          bar: 'bg-emerald-500'
+        };
       case 'POST':
-        return 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30';
+        return {
+          badge: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+          bar: 'bg-indigo-500'
+        };
       case 'PUT':
-        return 'bg-amber-500/10 text-amber-400 border-amber-500/30';
+      case 'PATCH':
+        return {
+          badge: 'bg-amber-50 text-amber-700 border-amber-200',
+          bar: 'bg-amber-500'
+        };
       case 'DELETE':
-        return 'bg-rose-500/10 text-rose-400 border-rose-500/30';
+        return {
+          badge: 'bg-rose-50 text-rose-700 border-rose-200',
+          bar: 'bg-rose-500'
+        };
       default:
-        return 'bg-slate-500/10 text-slate-400 border-slate-500/30';
+        return {
+          badge: 'bg-slate-100 text-slate-700 border-slate-200',
+          bar: 'bg-slate-400'
+        };
     }
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-          <Server className="w-5 h-5 text-indigo-400" />
-          Discovered Services & APIs
-        </h2>
-        <p className="text-xs sm:text-sm text-slate-400">
-          Catalog of detected Node.js microservices, Express routes, and extracted response field schemas.
-        </p>
-      </div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Left Column: Services Filter Panel */}
+      <SurfaceCard className="lg:col-span-4 p-5 space-y-4 lg:sticky lg:top-20">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h1 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Layers className="w-4 h-4 text-indigo-600" />
+            Services &amp; Modules
+          </h1>
+          <span className="text-xs font-mono text-slate-500">{services.length} total</span>
+        </div>
 
-      {/* Controls Bar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-4 rounded-xl">
-        <div className="relative flex-1 w-full">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+        <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-0.5">
+          <button
+            type="button"
+            onClick={() => setSelectedService('ALL')}
+            className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+              selectedService === 'ALL'
+                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-transparent shadow-sm'
+                : 'bg-slate-50/80 border-slate-200/80 text-slate-700 hover:bg-slate-100/70'
+            }`}
+          >
+            <span className="text-xs font-semibold">All Services</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-mono ${
+                selectedService === 'ALL'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              {apis.length} APIs
+            </span>
+          </button>
+
+          {services.map((service) => {
+            const serviceApis = apis.filter(
+              (a) => a.serviceId.endsWith(service.name) || a.serviceId === service.id
+            );
+            const isSelected = selectedService === service.name;
+            return (
+              <button
+                key={service.id}
+                type="button"
+                onClick={() => setSelectedService(isSelected ? 'ALL' : service.name)}
+                className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                  isSelected
+                    ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-transparent shadow-sm'
+                    : 'bg-white border-slate-200 hover:border-indigo-200 hover:bg-indigo-50/30 text-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Server className={`w-4 h-4 shrink-0 ${isSelected ? 'text-indigo-100' : 'text-indigo-600'}`} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold truncate">{service.name}</div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isSelected ? 'text-indigo-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {service.role || service.type || 'service'}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono shrink-0 ${
+                    isSelected
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  {serviceApis.length}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </SurfaceCard>
+
+      {/* Right Column: Endpoint Explorer */}
+      <div className="lg:col-span-8 space-y-4">
+        <SurfaceCard className="p-3.5 flex items-center gap-3">
+          <Search className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter APIs by endpoint, method, or field name (e.g. user.email)..."
-            className="w-full pl-9 pr-4 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 text-sm font-mono focus:outline-none focus:border-indigo-500"
+            placeholder="Filter endpoints by path, HTTP method, or response field (e.g. user.email)..."
+            className="w-full bg-transparent text-slate-900 placeholder-slate-400 text-xs sm:text-sm font-mono focus:outline-none"
           />
-        </div>
-
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <Layers className="w-4 h-4 text-slate-400 shrink-0" />
-          <select
-            value={selectedService}
-            onChange={(e) => setSelectedService(e.target.value)}
-            className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-sm font-mono focus:outline-none focus:border-indigo-500 cursor-pointer"
-          >
-            <option value="ALL">All Services ({services.length})</option>
-            {services.map(s => (
-              <option key={s.id} value={s.name}>{s.name}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Services Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {services.map(service => {
-          const serviceApis = apis.filter(a => a.serviceId.endsWith(service.name) || a.serviceId === service.id);
-          return (
-            <div 
-              key={service.id} 
-              onClick={() => setSelectedService(selectedService === service.name ? 'ALL' : service.name)}
-              className={`p-5 rounded-xl border transition-all cursor-pointer ${
-                selectedService === service.name
-                  ? 'bg-indigo-950/20 border-indigo-500/50 shadow-md shadow-indigo-950/50'
-                  : 'bg-slate-900 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-                    <Server className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-100 text-sm">{service.name}</h3>
-                    <span className="text-[10px] font-mono text-slate-500">EXPRESS ROUTER</span>
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs font-mono">
-                  {serviceApis.length} APIs
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* APIs List */}
-      <div className="space-y-4">
-        <h3 className="text-sm font-mono text-slate-400 uppercase tracking-wider">
-          ENDPOINTS ({filteredAPIs.length})
-        </h3>
+          <span className="text-xs font-mono text-slate-500 shrink-0 px-2">
+            {filteredAPIs.length} shown
+          </span>
+        </SurfaceCard>
 
         {filteredAPIs.length === 0 ? (
-          <div className="p-8 rounded-xl bg-slate-900 border border-slate-800 text-center text-slate-400 text-sm">
+          <SurfaceCard className="p-10 text-center text-slate-500 text-sm">
             No APIs match your filter criteria.
-          </div>
+          </SurfaceCard>
         ) : (
-          <div className="grid grid-cols-1 gap-4">
-            {filteredAPIs.map(api => {
+          <StaggerGrid className="space-y-3.5">
+            {filteredAPIs.map((api) => {
               const serviceName = api.serviceId.split(':').pop() || api.serviceId;
               const fields = api.responseFields || [];
-              return (
-                <div key={api.id} className="p-5 rounded-xl bg-slate-900 border border-slate-800 space-y-3 shadow-lg">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <span className={`px-2.5 py-1 rounded-md text-xs font-mono font-bold border ${getMethodBadgeClass(api.method)}`}>
-                        {api.method}
-                      </span>
-                      <span className="font-mono text-slate-100 font-semibold text-base sm:text-lg">
-                        {api.endpoint}
-                      </span>
-                    </div>
+              const accent = getMethodAccent(api.method);
 
-                    <div className="flex items-center gap-3">
-                      <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-                        <FileCode className="w-3.5 h-3.5 text-indigo-400" />
-                        <span>{serviceName}</span>
-                        <span className="text-slate-600">•</span>
-                        <span>Line {api.lineNumber}</span>
+              return (
+                <StaggerItem key={api.id}>
+                  <SurfaceCard hover className="p-5 relative overflow-hidden space-y-3">
+                    <div className={`absolute left-0 top-0 bottom-0 w-1 ${accent.bar}`} />
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pl-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-xs font-mono font-semibold border shrink-0 ${accent.badge}`}
+                        >
+                          {api.method}
+                        </span>
+                        <span className="font-mono text-slate-900 font-semibold text-sm sm:text-base truncate">
+                          {api.endpoint}
+                        </span>
                       </div>
 
-                      {onProposeChange && (
-                        <button
-                          onClick={() => onProposeChange(api.id)}
-                          className="px-3 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/40 text-xs font-mono font-medium transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
-                        >
-                          <GitCommit className="w-3.5 h-3.5" />
-                          Propose Change
-                        </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-1.5 text-xs font-mono text-slate-500">
+                          <FileCode className="w-3.5 h-3.5 text-slate-400" />
+                          <span>{serviceName}</span>
+                          <span>•</span>
+                          <span>L{api.lineNumber}</span>
+                        </div>
+
+                        {onProposeChange && (
+                          <button
+                            type="button"
+                            onClick={() => onProposeChange(api.id)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 hover:border-indigo-600 text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <GitCommit className="w-3.5 h-3.5" />
+                            Propose Change
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {api.snippet && (
+                      <div className="ml-2 p-3 rounded-xl bg-slate-900 text-slate-100 font-mono text-xs overflow-x-auto border border-slate-800">
+                        <code>{api.snippet}</code>
+                      </div>
+                    )}
+
+                    <div className="ml-2 flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-xs text-slate-500 flex items-center gap-1 mr-1">
+                        <Tag className="w-3 h-3 text-indigo-500" />
+                        Fields ({fields.length}):
+                      </span>
+                      {fields.length > 0 ? (
+                        fields.map((field: string) => (
+                          <span
+                            key={field}
+                            className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-mono"
+                          >
+                            {field}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs font-mono text-slate-400 italic">none detected</span>
                       )}
                     </div>
-                  </div>
-
-                  {/* Code snippet */}
-                  {api.snippet && (
-                    <div className="p-3 rounded-lg bg-slate-950 font-mono text-xs text-slate-300 border border-slate-800/80 overflow-x-auto">
-                      <code>{api.snippet}</code>
-                    </div>
-                  )}
-
-                  {/* Discovered Response Fields Badges */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <span className="text-xs font-mono text-slate-500 flex items-center gap-1">
-                      <Tag className="w-3 h-3 text-slate-400" /> Discovered Response Fields ({fields.length}):
-                    </span>
-                    {fields.length > 0 ? (
-                      fields.map((field: string) => (
-                        <span 
-                          key={field} 
-                          className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-xs font-mono"
-                        >
-                          {field}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-xs font-mono text-slate-500 italic">none detected</span>
-                    )}
-                  </div>
-                </div>
+                  </SurfaceCard>
+                </StaggerItem>
               );
             })}
-          </div>
+          </StaggerGrid>
         )}
       </div>
     </div>

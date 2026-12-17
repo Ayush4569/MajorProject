@@ -1,12 +1,16 @@
 import { Router } from 'express';
 import { runImpactAnalysis } from '../analyzer/impactAnalyzer.js';
-import { activeGraphs } from './projects.js';
-import { inMemStore } from '../db/index.js';
+import {
+  getOrLoadGraph,
+  saveImpactReport,
+  listImpactReports,
+  getImpactReportById
+} from '../db/repository.js';
 
 export const impactRouter = Router();
 
 // POST /api/impact/analyze
-impactRouter.post('/analyze', (req, res) => {
+impactRouter.post('/analyze', async (req, res) => {
   try {
     const { projectId, apiId, changeType, targetField, newField, newType } = req.body;
 
@@ -14,19 +18,22 @@ impactRouter.post('/analyze', (req, res) => {
       return res.status(400).json({ error: 'Missing required parameters: projectId, apiId, changeType' });
     }
 
-    const graph = activeGraphs.get(projectId);
+    const graph = await getOrLoadGraph(projectId);
     if (!graph) {
       return res.status(404).json({ error: `Graph not found for project ${projectId}. Please scan the repository first.` });
     }
 
-    const report = runImpactAnalysis(graph, {
+    const payload = {
       projectId,
       apiId,
       changeType,
       targetField,
       newField,
       newType
-    });
+    };
+
+    const report = runImpactAnalysis(graph, payload);
+    await saveImpactReport(payload, report);
 
     return res.status(200).json({
       success: true,
@@ -39,15 +46,14 @@ impactRouter.post('/analyze', (req, res) => {
 });
 
 // GET /api/impact/reports
-impactRouter.get('/reports', (req, res) => {
-  const reports = Array.from(inMemStore.impactResults.values());
+impactRouter.get('/reports', async (_req, res) => {
+  const reports = await listImpactReports();
   res.json({ success: true, reports });
 });
 
 // GET /api/impact/reports/:id
-impactRouter.get('/reports/:id', (req, res) => {
-  const reportId = req.params.id;
-  const report = inMemStore.impactResults.get(reportId);
+impactRouter.get('/reports/:id', async (req, res) => {
+  const report = await getImpactReportById(req.params.id);
   if (!report) {
     return res.status(404).json({ error: 'Impact report not found' });
   }

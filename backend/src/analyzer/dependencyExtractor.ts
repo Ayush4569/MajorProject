@@ -9,6 +9,13 @@ export interface ExtractedCall {
   httpMethod: string;
 }
 
+export type ProvenanceKind =
+  | 'DIRECT_CALL'
+  | 'HOOK_RETURN'
+  | 'CONTEXT_PROP'
+  | 'JSX_PROP'
+  | 'TYPE_ANCHOR';
+
 export interface ExtractedFieldUsage {
   sourceFilePath: string;
   lineNumber: number;
@@ -22,6 +29,7 @@ export interface ExtractedFieldUsage {
   targetHttpMethod?: string;
 
   isBoundToApi: boolean;
+  provenance?: ProvenanceKind;
 }
 
 export interface ExtractedImport {
@@ -32,12 +40,55 @@ export interface ExtractedImport {
   importedSymbols: string[];
 }
 
+export interface ExportedApiBinding {
+  exportName: string; // 'default', named export, or 'hookName.propName'
+  targetEndpointCandidate: string;
+  httpMethod: string;
+  subPath: string;
+  provenance?: ProvenanceKind;
+}
+
+export interface ForwardedSetterCall {
+  targetFile: string;
+  hookOrSetterName: string;
+  targetEndpointCandidate: string;
+  httpMethod: string;
+  subPath: string;
+}
+
+export interface ForwardedPropBinding {
+  targetFile: string;
+  componentName: string;
+  propName: string;
+  targetEndpointCandidate: string;
+  httpMethod: string;
+  subPath: string;
+}
+
+export interface TypeToApiBinding {
+  typeKey: string;
+  targetEndpointCandidate: string;
+  httpMethod: string;
+  subPath: string;
+  isArrayElement?: boolean;
+}
+
+export interface DependencyExtractorContext {
+  program?: ts.Program | null;
+  propBindings?: Map<string, ForwardedPropBinding>;
+  typeBindings?: Map<string, TypeToApiBinding>;
+}
+
 export interface FileAnalysisResult {
   filePath: string;
   serviceId: string;
   calls: ExtractedCall[];
   fieldUsages: ExtractedFieldUsage[];
   imports: ExtractedImport[];
+  exportedBindings: ExportedApiBinding[];
+  forwardedSetterCalls: ForwardedSetterCall[];
+  forwardedPropBindings: ForwardedPropBinding[];
+  discoveredTypeBindings: TypeToApiBinding[];
 }
 
 interface BoundApiVariable {
@@ -45,16 +96,25 @@ interface BoundApiVariable {
   targetEndpointCandidate: string;
   httpMethod: string;
   subPath: string;
+  provenance?: ProvenanceKind;
 }
 
 export function extractDependenciesFromFile(
   filePath: string,
-  serviceId: string
+  serviceId: string,
+  crossFileBindings?: Map<string, ExportedApiBinding>,
+  resolveImportFn?: (fromFile: string, specifier: string) => string | null,
+  context?: DependencyExtractorContext
 ): FileAnalysisResult {
 
   const calls: ExtractedCall[] = [];
   const fieldUsages: ExtractedFieldUsage[] = [];
   const imports: ExtractedImport[] = [];
+  const exportedBindings: ExportedApiBinding[] = [];
+  const forwardedSetterCalls: ForwardedSetterCall[] = [];
+  const forwardedPropBindings: ForwardedPropBinding[] = [];
+  const discoveredTypeBindings: TypeToApiBinding[] = [];
+  const seenFieldUsages = new Set<string>();
 
   if (!fs.existsSync(filePath)) {
     return {
@@ -62,18 +122,26 @@ export function extractDependenciesFromFile(
       serviceId,
       calls,
       fieldUsages,
-      imports
+      imports,
+      exportedBindings,
+      forwardedSetterCalls,
+      forwardedPropBindings,
+      discoveredTypeBindings
     };
   }
 
   const sourceText = fs.readFileSync(filePath, 'utf-8');
 
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true
-  );
+  const sourceFile =
+    context?.program?.getSourceFile(filePath) ||
+    ts.createSourceFile(
+      filePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true
+    );
+
+  const checker = context?.program?.getTypeChecker();
 
   const lines = sourceText.split('\n');
 
@@ -137,11 +205,270 @@ export function extractDependenciesFromFile(
 
   // ---------------------------------------------------------
   // FIRST PASS
-  // Detect API calls and response bindings
+  // Detect API calls, custom HTTP clients, imported hooks,
+  // and response bindings
   // ---------------------------------------------------------
 
-  const boundVariablesMap =
-    new Map<string, BoundApiVariable>();
+  const boundVariablesMap = new Map<string, BoundApiVariable>();
+  const customHttpClients = new Set<string>();
+  const customHttpBaseUrls = new Map<string, string>();
+  const importedSymbolSource = new Map<string, { resolvedFile: string; importedName: string }>();
+
+  // Symbol- & lexical-scope-aware key resolution so identical variable names
+  // across different functions in the same file (e.g. `const data = ...`) never collide.
+  const symbolIdMap = new WeakMap<ts.Symbol, number>();
+  let nextSymbolId = 1;
+
+  function getEnclosingScopeId(node: ts.Node): string {
+    let cur: ts.Node | undefined = node.parent;
+    while (cur) {
+      if (
+        ts.isFunctionDeclaration(cur) ||
+        ts.isArrowFunction(cur) ||
+        ts.isFunctionExpression(cur) ||
+        ts.isMethodDeclaration(cur) ||
+        ts.isSourceFile(cur)
+      ) {
+        return `${cur.kind}:${cur.pos}`;
+      }
+      cur = cur.parent;
+    }
+    return 'root';
+  }
+
+  function getBindingKey(identNode: ts.Node, fallbackName?: string): string {
+    if (checker) {
+      try {
+        const sym = checker.getSymbolAtLocation(identNode);
+        if (sym) {
+          let id = symbolIdMap.get(sym);
+          if (!id) {
+            id = nextSymbolId++;
+            symbolIdMap.set(sym, id);
+          }
+          return `sym:${id}`;
+        }
+      } catch {
+        // Fallback to scope key
+      }
+    }
+    const name = fallbackName || identNode.getText(sourceFile);
+    return `scope:${getEnclosingScopeId(identNode)}:${name}`;
+  }
+
+  function getRootIdentifierNode(expr: ts.Expression): ts.Identifier | null {
+    let cur: ts.Expression = expr;
+    while (true) {
+      if (ts.isIdentifier(cur)) return cur;
+      if (ts.isPropertyAccessExpression(cur)) cur = cur.expression;
+      else if (ts.isElementAccessExpression(cur)) cur = cur.expression;
+      else if (
+        ts.isParenthesizedExpression(cur) ||
+        ts.isAsExpression(cur) ||
+        ts.isNonNullExpression(cur)
+      ) {
+        cur = cur.expression;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  function setBoundVariable(identNode: ts.Node, binding: BoundApiVariable) {
+    boundVariablesMap.set(getBindingKey(identNode, binding.varName), binding);
+  }
+
+  function getBoundVariableFromExpr(expr: ts.Expression): { binding: BoundApiVariable; rootName: string } | null {
+    const rootIdentNode = getRootIdentifierNode(expr);
+    if (!rootIdentNode) return null;
+    const key = getBindingKey(rootIdentNode, rootIdentNode.text);
+    const binding = boundVariablesMap.get(key);
+    if (!binding) return null;
+    return { binding, rootName: rootIdentNode.text };
+  }
+
+  function getDomainTypeInfo(
+    type: ts.Type | undefined,
+    isArrayElement = false,
+    depth = 0
+  ): { typeKey: string; isArrayElement: boolean } | null {
+    if (!checker || !type || depth > 3) return null;
+
+    // Unwrap Promise<T>
+    const symName = type.getSymbol()?.getName();
+    if (symName === 'Promise') {
+      const args = checker.getTypeArguments(type as ts.TypeReference);
+      if (args && args.length > 0) return getDomainTypeInfo(args[0], isArrayElement, depth + 1);
+    }
+
+    // Unwrap Array<T> / T[]
+    if (checker.isArrayType(type)) {
+      const args = checker.getTypeArguments(type as ts.TypeReference);
+      if (args && args.length > 0) return getDomainTypeInfo(args[0], true, depth + 1);
+    }
+
+    // Unwrap Union with null/undefined (e.g. User | null)
+    if (type.isUnion()) {
+      const nonNull = type.types.filter(
+        t => !(t.getFlags() & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))
+      );
+      if (nonNull.length === 1) {
+        return getDomainTypeInfo(nonNull[0], isArrayElement, depth + 1);
+      }
+      return null;
+    }
+
+    const symbol = type.aliasSymbol || type.getSymbol();
+    if (!symbol) return null;
+    const name = symbol.getName();
+    if (!name || name === '__type' || name === '__object' || name === 'Record' || name === 'Array') {
+      return null;
+    }
+
+    const decl = symbol.declarations?.[0];
+    if (!decl) return null;
+    const declFile = decl.getSourceFile().fileName.replace(/\\/g, '/');
+    if (declFile.includes('/node_modules/')) return null;
+
+    return { typeKey: `${declFile}::${name}`, isArrayElement };
+  }
+
+  function collectDomainTypes(
+    type: ts.Type | undefined,
+    baseSubPath: string,
+    targetEndpointCandidate: string,
+    httpMethod: string,
+    isArrayElement = false,
+    depth = 0
+  ) {
+    if (!checker || !type || depth > 2) return;
+    const direct = getDomainTypeInfo(type, isArrayElement);
+    if (direct) {
+      discoveredTypeBindings.push({
+        typeKey: direct.typeKey,
+        targetEndpointCandidate,
+        httpMethod,
+        subPath: baseSubPath,
+        isArrayElement: direct.isArrayElement
+      });
+      return;
+    }
+
+    // Recurse into anonymous wrapper types like { invoices: Invoice[] } or { user: User }
+    const symName = type.getSymbol()?.getName();
+    if (symName === 'Promise') {
+      const args = checker.getTypeArguments(type as ts.TypeReference);
+      if (args?.[0]) collectDomainTypes(args[0], baseSubPath, targetEndpointCandidate, httpMethod, isArrayElement, depth);
+      return;
+    }
+    if (symName === '__type' || symName === '__object') {
+      for (const prop of checker.getPropertiesOfType(type)) {
+        const decl = prop.valueDeclaration || prop.declarations?.[0];
+        if (!decl) continue;
+        const propType = checker.getTypeOfSymbolAtLocation(prop, decl);
+        const nextSub = baseSubPath ? `${baseSubPath}.${prop.getName()}` : prop.getName();
+        collectDomainTypes(propType, nextSub, targetEndpointCandidate, httpMethod, false, depth + 1);
+      }
+    }
+  }
+
+  function recordTypeAnchorFromNode(
+    node: ts.Node,
+    targetEndpointCandidate: string,
+    httpMethod: string,
+    subPath: string
+  ) {
+    if (!checker) return;
+    try {
+      const type = checker.getTypeAtLocation(node);
+      collectDomainTypes(type, subPath, targetEndpointCandidate, httpMethod);
+    } catch {
+      // Ignore TypeChecker errors on partial AST nodes
+    }
+  }
+
+  function isHttpClientReceiver(objText: string): boolean {
+    const lower = objText.toLowerCase();
+    return (
+      customHttpClients.has(objText) ||
+      lower.includes('axios') ||
+      lower.includes('http') ||
+      lower.includes('api') ||
+      lower.includes('client') ||
+      lower.includes('request') ||
+      lower.includes('fetcher')
+    );
+  }
+
+  function extractCallEndpointAndMethod(callNode: ts.CallExpression): { endpointCandidate: string; httpMethod: string } | null {
+    const expression = callNode.expression;
+
+    // fetch(...)
+    if (ts.isIdentifier(expression) && expression.text === 'fetch' && callNode.arguments.length >= 1) {
+      const endpointCandidate = extractUrlString(callNode.arguments[0]);
+      if (!endpointCandidate) return null;
+      let httpMethod = 'GET';
+      const options = callNode.arguments[1];
+      if (options && ts.isObjectLiteralExpression(options)) {
+        for (const property of options.properties) {
+          if (
+            ts.isPropertyAssignment(property) &&
+            property.name &&
+            ts.isIdentifier(property.name) &&
+            property.name.text === 'method' &&
+            ts.isStringLiteral(property.initializer)
+          ) {
+            httpMethod = property.initializer.text.toUpperCase();
+          }
+        }
+      }
+      return { endpointCandidate, httpMethod };
+    }
+
+    // axios.get(...) / apiClient.post(...)
+    if (ts.isPropertyAccessExpression(expression)) {
+      const objText = expression.expression.getText(sourceFile);
+      const methodName = expression.name.text.toLowerCase();
+      if (
+        isHttpClientReceiver(objText) &&
+        ['get', 'post', 'put', 'delete', 'patch'].includes(methodName) &&
+        callNode.arguments.length >= 1
+      ) {
+        const rawCandidate = extractUrlString(callNode.arguments[0]);
+        if (!rawCandidate) return null;
+        const base = customHttpBaseUrls.get(objText);
+        const endpointCandidate =
+          base && !rawCandidate.startsWith('http')
+            ? `${base.replace(/\/+$/, '')}/${rawCandidate.replace(/^\/+/, '')}`
+            : rawCandidate;
+        return { endpointCandidate, httpMethod: methodName.toUpperCase() };
+      }
+    }
+
+    return null;
+  }
+
+  // Pre-collect imports for cross-file hook/client binding resolution
+  if (resolveImportFn) {
+    function collectImportMap(n: ts.Node) {
+      if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && n.importClause) {
+        const resolved = resolveImportFn!(filePath, n.moduleSpecifier.text);
+        if (resolved) {
+          if (n.importClause.name) {
+            importedSymbolSource.set(n.importClause.name.text, { resolvedFile: resolved, importedName: 'default' });
+          }
+          if (n.importClause.namedBindings && ts.isNamedImports(n.importClause.namedBindings)) {
+            for (const el of n.importClause.namedBindings.elements) {
+              const orig = el.propertyName ? el.propertyName.text : el.name.text;
+              importedSymbolSource.set(el.name.text, { resolvedFile: resolved, importedName: orig });
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, collectImportMap);
+    }
+    collectImportMap(sourceFile);
+  }
 
   function scanApiCallBindings(node: ts.Node) {
 
@@ -151,134 +478,168 @@ export function extractDependenciesFromFile(
 
       let init = node.initializer;
 
-      if (ts.isAwaitExpression(init)) {
+      while (ts.isParenthesizedExpression(init) || ts.isAwaitExpression(init)) {
         init = init.expression;
       }
 
       if (ts.isCallExpression(init)) {
         callNode = init;
+      } else if (ts.isPropertyAccessExpression(init)) {
+        let inner: ts.Expression = init.expression;
+        while (ts.isParenthesizedExpression(inner) || ts.isAwaitExpression(inner)) {
+          inner = inner.expression;
+        }
+        if (ts.isCallExpression(inner)) {
+          callNode = inner;
+        }
       }
-      else if (
-        ts.isPropertyAccessExpression(init) &&
-        ts.isCallExpression(init.expression)
+
+      // Detect custom axios.create({ baseURL }) instances
+      if (
+        callNode &&
+        ts.isPropertyAccessExpression(callNode.expression) &&
+        callNode.expression.expression.getText(sourceFile) === 'axios' &&
+        callNode.expression.name.text === 'create' &&
+        ts.isIdentifier(node.name)
       ) {
-        callNode = init.expression;
+        customHttpClients.add(node.name.text);
+        const cfg = callNode.arguments[0];
+        if (cfg && ts.isObjectLiteralExpression(cfg)) {
+          for (const prop of cfg.properties) {
+            if (
+              ts.isPropertyAssignment(prop) &&
+              ts.isIdentifier(prop.name) &&
+              prop.name.text === 'baseURL'
+            ) {
+              const baseVal = extractUrlString(prop.initializer);
+              if (baseVal) customHttpBaseUrls.set(node.name.text, baseVal);
+            }
+          }
+        }
       }
 
-      if (callNode) {
-
-        let endpointCandidate: string | null = null;
-        let httpMethod = 'GET';
-
-        const expression = callNode.expression;
-
-        // fetch(...)
-        if (
-          ts.isIdentifier(expression) &&
-          expression.text === 'fetch' &&
-          callNode.arguments.length >= 1
-        ) {
-
-          endpointCandidate =
-            extractUrlString(callNode.arguments[0]);
-
-          const options = callNode.arguments[1];
-
-          if (
-            options &&
-            ts.isObjectLiteralExpression(options)
-          ) {
-
-            for (const property of options.properties) {
-
-              if (
-                ts.isPropertyAssignment(property) &&
-                property.name &&
-                ts.isIdentifier(property.name) &&
-                property.name.text === 'method' &&
-                ts.isStringLiteral(property.initializer)
-              ) {
-                httpMethod =
-                  property.initializer.text.toUpperCase();
+      // Check cross-file imported hook/client calls:
+      // 1) const { data: summaries } = useGetSummaries(...)
+      // 2) const { user } = useAuth()
+      if (callNode && ts.isIdentifier(callNode.expression) && crossFileBindings) {
+        const calledName = callNode.expression.text;
+        const impInfo = importedSymbolSource.get(calledName);
+        if (impInfo) {
+          const directKey = `${impInfo.resolvedFile}::${impInfo.importedName}`;
+          const crossBinding = crossFileBindings.get(directKey);
+          if (crossBinding) {
+            if (ts.isIdentifier(node.name)) {
+              setBoundVariable(node.name, {
+                varName: node.name.text,
+                targetEndpointCandidate: crossBinding.targetEndpointCandidate,
+                httpMethod: crossBinding.httpMethod,
+                subPath: crossBinding.subPath,
+                provenance: crossBinding.provenance || 'HOOK_RETURN'
+              });
+            } else if (ts.isObjectBindingPattern(node.name)) {
+              for (const el of node.name.elements) {
+                if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+                  const localName = el.name.text;
+                  const propName =
+                    el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : localName;
+                  const subPath =
+                    propName === 'data'
+                      ? crossBinding.subPath
+                      : crossBinding.subPath
+                        ? `${crossBinding.subPath}.${propName}`
+                        : propName;
+                  setBoundVariable(el.name, {
+                    varName: localName,
+                    targetEndpointCandidate: crossBinding.targetEndpointCandidate,
+                    httpMethod: crossBinding.httpMethod,
+                    subPath,
+                    provenance: crossBinding.provenance || 'HOOK_RETURN'
+                  });
+                }
+              }
+            }
+          } else if (ts.isObjectBindingPattern(node.name)) {
+            for (const el of node.name.elements) {
+              if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+                const localName = el.name.text;
+                const propName =
+                  el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : localName;
+                const propKey = `${impInfo.resolvedFile}::${impInfo.importedName}.${propName}`;
+                const propBinding = crossFileBindings.get(propKey);
+                if (propBinding) {
+                  setBoundVariable(el.name, {
+                    varName: localName,
+                    targetEndpointCandidate: propBinding.targetEndpointCandidate,
+                    httpMethod: propBinding.httpMethod,
+                    subPath: propBinding.subPath,
+                    provenance: propBinding.provenance || 'CONTEXT_PROP'
+                  });
+                }
               }
             }
           }
         }
+      }
 
-        // axios.get(...)
-        else if (
-          ts.isPropertyAccessExpression(expression)
-        ) {
+      if (callNode) {
+        const extracted = extractCallEndpointAndMethod(callNode);
+        const endpointCandidate = extracted?.endpointCandidate || null;
+        const httpMethod = extracted?.httpMethod || 'GET';
 
-          const objText =
-            expression.expression.getText(sourceFile);
-
-          const methodName =
-            expression.name.text.toLowerCase();
-
-          if (
-            (
-              objText.includes('axios') ||
-              objText.includes('http') ||
-              objText.includes('api')
-            ) &&
-            ['get', 'post', 'put', 'delete', 'patch'].includes(
-              methodName
-            ) &&
-            callNode.arguments.length >= 1
-          ) {
-
-            endpointCandidate =
-              extractUrlString(callNode.arguments[0]);
-
-            httpMethod =
-              methodName.toUpperCase();
+        // Extract type-anchored domain models from generic args: axios.get<User>(...) / useQuery<Summary[]>(...)
+        if (endpointCandidate && checker && callNode.typeArguments && callNode.typeArguments.length > 0) {
+          try {
+            const typeArgNode = callNode.typeArguments[0];
+            const t = checker.getTypeFromTypeNode(typeArgNode);
+            collectDomainTypes(t, '', endpointCandidate, httpMethod);
+          } catch {
+            // Ignore type node errors
           }
         }
 
-        if (
-          endpointCandidate &&
-          ts.isIdentifier(node.name)
-        ) {
-
-          const varName = node.name.text;
-
-          boundVariablesMap.set(
-            varName,
-            {
+        if (endpointCandidate) {
+          if (ts.isIdentifier(node.name)) {
+            const varName = node.name.text;
+            setBoundVariable(node.name, {
               varName,
-              targetEndpointCandidate:
-                endpointCandidate,
+              targetEndpointCandidate: endpointCandidate,
               httpMethod,
-              subPath: ''
+              subPath: '',
+              provenance: 'DIRECT_CALL'
+            });
+            recordTypeAnchorFromNode(node.name, endpointCandidate, httpMethod, '');
+          } else if (ts.isObjectBindingPattern(node.name)) {
+            for (const element of node.name.elements) {
+              if (ts.isBindingElement(element) && ts.isIdentifier(element.name)) {
+                const localName = element.name.text;
+                const propName =
+                  element.propertyName && ts.isIdentifier(element.propertyName)
+                    ? element.propertyName.text
+                    : localName;
+                const subPath = propName === 'data' ? '' : propName;
+                setBoundVariable(element.name, {
+                  varName: localName,
+                  targetEndpointCandidate: endpointCandidate,
+                  httpMethod,
+                  subPath,
+                  provenance: 'DIRECT_CALL'
+                });
+                recordTypeAnchorFromNode(element.name, endpointCandidate, httpMethod, subPath);
+              }
             }
-          );
+          }
         }
       }
-
-      // ---------------------------------------------------
-      // Alias bindings
-      //
-      // const user = data.user
-      // const payload = response.data
-      // ---------------------------------------------------
 
       if (
         ts.isPropertyAccessExpression(init) &&
         ts.isIdentifier(init.expression)
       ) {
+        const parentMatch = getBoundVariableFromExpr(init.expression);
+        const propName = init.name.text;
 
-        const parentVar =
-          init.expression.text;
-
-        const propName =
-          init.name.text;
-
-        if (boundVariablesMap.has(parentVar)) {
-
-          const parentBinding =
-            boundVariablesMap.get(parentVar)!;
-
+        if (parentMatch && ts.isIdentifier(node.name)) {
+          const parentBinding = parentMatch.binding;
           const subPath =
             parentBinding.subPath
               ? `${parentBinding.subPath}.${propName}`
@@ -286,17 +647,13 @@ export function extractDependenciesFromFile(
                 ? ''
                 : propName;
 
-          boundVariablesMap.set(
-            node.name.getText(sourceFile),
-            {
-              varName: node.name.getText(sourceFile),
-              targetEndpointCandidate:
-                parentBinding.targetEndpointCandidate,
-              httpMethod:
-                parentBinding.httpMethod,
-              subPath
-            }
-          );
+          setBoundVariable(node.name, {
+            varName: node.name.text,
+            targetEndpointCandidate: parentBinding.targetEndpointCandidate,
+            httpMethod: parentBinding.httpMethod,
+            subPath,
+            provenance: parentBinding.provenance
+          });
         }
       }
 
@@ -306,27 +663,131 @@ export function extractDependenciesFromFile(
         ts.isPropertyAccessExpression(init.expression) &&
         ts.isIdentifier(init.expression.expression)
       ) {
+        const parentMatch = getBoundVariableFromExpr(init.expression.expression);
+        if (parentMatch && ts.isIdentifier(node.name)) {
+          const parentBinding = parentMatch.binding;
+          setBoundVariable(node.name, {
+            varName: node.name.text,
+            targetEndpointCandidate: parentBinding.targetEndpointCandidate,
+            httpMethod: parentBinding.httpMethod,
+            subPath: parentBinding.subPath,
+            provenance: parentBinding.provenance
+          });
+        }
+      }
+    }
 
-        const parentVar =
-          init.expression.expression.text;
+    // Bind array iteration variables: items.map(item => ...)
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ['map', 'forEach', 'filter', 'find', 'some', 'every'].includes(node.expression.name.text) &&
+      node.arguments.length >= 1
+    ) {
+      const arrayMatch = getBoundVariableFromExpr(node.expression.expression);
+      if (arrayMatch) {
+        const parentBinding = arrayMatch.binding;
+        const arrayExprText = node.expression.expression.getText(sourceFile).replace(/\?\./g, '.');
+        let relPath = arrayExprText.slice(arrayMatch.rootName.length).replace(/^\./, '');
+        if (relPath.startsWith('data.')) relPath = relPath.slice(5);
+        else if (relPath === 'data') relPath = '';
+        const combined = parentBinding.subPath
+          ? relPath
+            ? `${parentBinding.subPath}.${relPath}`
+            : parentBinding.subPath
+          : relPath;
+        const arraySubPath = combined ? `${combined}[]` : '[]';
 
-        if (boundVariablesMap.has(parentVar)) {
+        const cb = node.arguments[0];
+        if ((ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) && cb.parameters.length >= 1) {
+          const firstParam = cb.parameters[0];
+          if (ts.isIdentifier(firstParam.name)) {
+            setBoundVariable(firstParam.name, {
+              varName: firstParam.name.text,
+              targetEndpointCandidate: parentBinding.targetEndpointCandidate,
+              httpMethod: parentBinding.httpMethod,
+              subPath: arraySubPath,
+              provenance: parentBinding.provenance
+            });
+          }
+        }
+      }
+    }
 
-          const parentBinding =
-            boundVariablesMap.get(parentVar)!;
+    // Bind component/function parameters from JSX prop drilling & TypeChecker type anchors
+    if (
+      (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+      node.parameters.length > 0
+    ) {
+      let fnName = '';
+      if (ts.isFunctionDeclaration(node) && node.name) {
+        fnName = node.name.text;
+      } else if (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) {
+        fnName = node.parent.name.text;
+      }
 
-          boundVariablesMap.set(
-            node.name.getText(sourceFile),
-            {
-              varName: node.name.getText(sourceFile),
-              targetEndpointCandidate:
-                parentBinding.targetEndpointCandidate,
-              httpMethod:
-                parentBinding.httpMethod,
-              subPath:
-                parentBinding.subPath
+      const bindParamByKey = (localName: string, propKeyName: string, paramNode: ts.Node) => {
+        const paramKey = getBindingKey(paramNode, localName);
+        if (boundVariablesMap.has(paramKey)) return;
+
+        // 1. Check JSX prop bindings
+        if (context?.propBindings) {
+          const specificKey = fnName ? `${filePath}::${fnName}.${propKeyName}` : '';
+          const filePropKey = `${filePath}::${propKeyName}`;
+          const matchedProp =
+            (specificKey && context.propBindings.get(specificKey)) ||
+            context.propBindings.get(filePropKey);
+          if (matchedProp) {
+            setBoundVariable(paramNode, {
+              varName: localName,
+              targetEndpointCandidate: matchedProp.targetEndpointCandidate,
+              httpMethod: matchedProp.httpMethod,
+              subPath: matchedProp.subPath,
+              provenance: 'JSX_PROP'
+            });
+            return;
+          }
+        }
+
+        // 2. Check TypeChecker domain-type anchors
+        if (checker && context?.typeBindings && context.typeBindings.size > 0) {
+          try {
+            const t = checker.getTypeAtLocation(paramNode);
+            const info = getDomainTypeInfo(t);
+            if (info && context.typeBindings.has(info.typeKey)) {
+              const tb = context.typeBindings.get(info.typeKey)!;
+              const subPath =
+                tb.isArrayElement && !info.isArrayElement
+                  ? tb.subPath
+                    ? `${tb.subPath}[]`
+                    : '[]'
+                  : tb.subPath;
+              setBoundVariable(paramNode, {
+                varName: localName,
+                targetEndpointCandidate: tb.targetEndpointCandidate,
+                httpMethod: tb.httpMethod,
+                subPath,
+                provenance: 'TYPE_ANCHOR'
+              });
             }
-          );
+          } catch {
+            // Ignore TypeChecker errors
+          }
+        }
+      };
+
+      for (const param of node.parameters) {
+        if (ts.isIdentifier(param.name)) {
+          bindParamByKey(param.name.text, param.name.text, param.name);
+        } else if (ts.isObjectBindingPattern(param.name)) {
+          for (const el of param.name.elements) {
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+              const localName = el.name.text;
+              const propKey =
+                el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : localName;
+              bindParamByKey(localName, propKey, el.name);
+            }
+          }
         }
       }
     }
@@ -335,6 +796,135 @@ export function extractDependenciesFromFile(
   }
 
   scanApiCallBindings(sourceFile);
+
+  // Track setter/context forwarding calls: e.g. const { login } = useAuth(); login(data.user);
+  const hookDestructuredSetters = new Map<string, { resolvedFile: string; hookName: string }>();
+  if (resolveImportFn) {
+    function collectHookSetters(n: ts.Node) {
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isObjectBindingPattern(n.name) &&
+        n.initializer &&
+        ts.isCallExpression(n.initializer) &&
+        ts.isIdentifier(n.initializer.expression)
+      ) {
+        const hookName = n.initializer.expression.text;
+        const impInfo = importedSymbolSource.get(hookName);
+        if (impInfo) {
+          for (const el of n.name.elements) {
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+              hookDestructuredSetters.set(el.name.text, {
+                resolvedFile: impInfo.resolvedFile,
+                hookName: impInfo.importedName
+              });
+            }
+          }
+        }
+      }
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.arguments.length >= 1) {
+        const fnName = n.expression.text;
+        const targetHook =
+          hookDestructuredSetters.get(fnName) ||
+          (importedSymbolSource.has(fnName)
+            ? { resolvedFile: importedSymbolSource.get(fnName)!.resolvedFile, hookName: importedSymbolSource.get(fnName)!.importedName }
+            : null);
+
+        if (targetHook) {
+          for (const arg of n.arguments) {
+            const match = getBoundVariableFromExpr(arg);
+            if (match) {
+              const b = match.binding;
+              const argText = arg.getText(sourceFile).replace(/\?\./g, '.');
+              let rel = argText.slice(match.rootName.length).replace(/^\./, '');
+              if (rel.startsWith('data.')) rel = rel.slice(5);
+              else if (rel === 'data') rel = '';
+              const subPath = b.subPath ? (rel ? `${b.subPath}.${rel}` : b.subPath) : rel;
+              forwardedSetterCalls.push({
+                targetFile: targetHook.resolvedFile,
+                hookOrSetterName: fnName,
+                targetEndpointCandidate: b.targetEndpointCandidate,
+                httpMethod: b.httpMethod,
+                subPath
+              });
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, collectHookSetters);
+    }
+    collectHookSetters(sourceFile);
+  }
+
+  // Collect exported hook / wrapper bindings for cross-file propagation
+  function collectExportedBindings(n: ts.Node) {
+    const isExported =
+      ts.canHaveModifiers(n) &&
+      ts.getModifiers(n)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+
+    if (!isExported) {
+      ts.forEachChild(n, collectExportedBindings);
+      return;
+    }
+
+    const inspectBody = (exportName: string, bodyNode: ts.Node) => {
+      let matchedBinding: BoundApiVariable | null = null;
+      function findReturnOrCall(inner: ts.Node) {
+        if (matchedBinding) return;
+        if (ts.isReturnStatement(inner) && inner.expression) {
+          const expr = ts.isAsExpression(inner.expression) ? inner.expression.expression : inner.expression;
+          const match = getBoundVariableFromExpr(expr);
+          if (match) {
+            const b = match.binding;
+            const exprText = expr.getText(sourceFile).replace(/\?\./g, '.');
+            let rel = exprText.slice(match.rootName.length).replace(/^\./, '');
+            if (rel.startsWith('data.')) rel = rel.slice(5);
+            else if (rel === 'data') rel = '';
+            const subPath = b.subPath ? (rel ? `${b.subPath}.${rel}` : b.subPath) : rel;
+            matchedBinding = {
+              varName: exportName,
+              targetEndpointCandidate: b.targetEndpointCandidate,
+              httpMethod: b.httpMethod,
+              subPath,
+              provenance: b.provenance
+            };
+          }
+        }
+        ts.forEachChild(inner, findReturnOrCall);
+      }
+      findReturnOrCall(bodyNode);
+
+      if (!matchedBinding && boundVariablesMap.size === 1) {
+        const only = Array.from(boundVariablesMap.values())[0];
+        matchedBinding = {
+          varName: exportName,
+          targetEndpointCandidate: only.targetEndpointCandidate,
+          httpMethod: only.httpMethod,
+          subPath: only.subPath
+        };
+      }
+
+      if (matchedBinding) {
+        exportedBindings.push({
+          exportName,
+          targetEndpointCandidate: matchedBinding.targetEndpointCandidate,
+          httpMethod: matchedBinding.httpMethod,
+          subPath: matchedBinding.subPath
+        });
+      }
+    };
+
+    if (ts.isFunctionDeclaration(n) && n.name) {
+      inspectBody(n.name.text, n);
+    } else if (ts.isVariableStatement(n)) {
+      for (const decl of n.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) {
+          inspectBody(decl.name.text, decl.initializer);
+        }
+      }
+    }
+    ts.forEachChild(n, collectExportedBindings);
+  }
+  collectExportedBindings(sourceFile);
 
   // ---------------------------------------------------------
   // SECOND PASS
@@ -472,11 +1062,7 @@ export function extractDependenciesFromFile(
           expr.name.text.toLowerCase();
 
         if (
-          (
-            objText.includes('axios') ||
-            objText.includes('http') ||
-            objText.includes('api')
-          ) &&
+          isHttpClientReceiver(objText) &&
           ['get', 'post', 'put', 'delete', 'patch'].includes(
             methodName
           ) &&
@@ -528,21 +1114,40 @@ export function extractDependenciesFromFile(
       const propName =
         node.name.text;
 
-      const isStandardJsMethod =
-        [
-          'length',
-          'push',
-          'map',
-          'forEach',
-          'then',
-          'catch',
-          'json',
-          'send',
-          'listen',
-          'use',
-          'get',
-          'post'
-        ].includes(propName);
+      const STANDARD_JS_METHODS = new Set([
+        'length',
+        'push',
+        'map',
+        'forEach',
+        'filter',
+        'find',
+        'some',
+        'every',
+        'then',
+        'catch',
+        'json',
+        'send',
+        'listen',
+        'use',
+        'get',
+        'post',
+        'trim',
+        'split',
+        'toLowerCase',
+        'toUpperCase'
+      ]);
+
+      const isStandardJsMethod = STANDARD_JS_METHODS.has(propName);
+
+      // Only record the outermost property access in a chain (e.g. data.user.email -> user.email,
+      // skipping the intermediate data.user node), and skip spread expressions handled below.
+      const isIntermediateInChain =
+        ts.isPropertyAccessExpression(node.parent) &&
+        node.parent.expression === node &&
+        !STANDARD_JS_METHODS.has(node.parent.name.text);
+
+      const isInsideSpread =
+        ts.isSpreadAssignment(node.parent) && node.parent.expression === node;
 
       const isExpressResStatusCall =
         (
@@ -554,6 +1159,8 @@ export function extractDependenciesFromFile(
 
       if (
         !isStandardJsMethod &&
+        !isIntermediateInChain &&
+        !isInsideSpread &&
         !isExpressResStatusCall &&
         !rootObjectText.startsWith('req.') &&
         !rootObjectText.includes('console')
@@ -564,14 +1171,14 @@ export function extractDependenciesFromFile(
             node.getStart(sourceFile)
           );
 
-        if (boundVariablesMap.has(rootIdent)) {
-
-          const binding =
-            boundVariablesMap.get(rootIdent)!;
+        const match = getBoundVariableFromExpr(node);
+        if (match) {
+          const binding = match.binding;
 
           let fieldPath =
             fullExpressionText
-              .slice(rootIdent.length)
+              .slice(match.rootName.length)
+              .replace(/\?\./g, '.')
               .replace(/^\./, '');
 
           if (fieldPath.startsWith('data.')) {
@@ -584,20 +1191,25 @@ export function extractDependenciesFromFile(
               `${binding.subPath}.${fieldPath}`;
           }
 
-          fieldUsages.push({
-            sourceFilePath: filePath,
-            lineNumber: line,
-            snippet:
-              (lines[line - 1] || '').trim(),
-            fieldName: propName,
-            fieldPath,
-            objectName: rootObjectText,
-            targetEndpointCandidate:
-              binding.targetEndpointCandidate,
-            targetHttpMethod:
-              binding.httpMethod,
-            isBoundToApi: true
-          });
+          const dedupeKey = `${line}::${fieldPath}`;
+          if (!seenFieldUsages.has(dedupeKey)) {
+            seenFieldUsages.add(dedupeKey);
+            fieldUsages.push({
+              sourceFilePath: filePath,
+              lineNumber: line,
+              snippet:
+                (lines[line - 1] || '').trim(),
+              fieldName: propName,
+              fieldPath,
+              objectName: rootObjectText,
+              targetEndpointCandidate:
+                binding.targetEndpointCandidate,
+              targetHttpMethod:
+                binding.httpMethod,
+              isBoundToApi: true,
+              provenance: binding.provenance
+            });
+          }
         }
       }
     }
@@ -615,24 +1227,19 @@ export function extractDependenciesFromFile(
       node.initializer
     ) {
 
-      const initText =
-        node.initializer.getText(sourceFile);
+      const match = getBoundVariableFromExpr(node.initializer);
 
-      const rootIdent =
-        initText.split('.')[0];
-
-      if (boundVariablesMap.has(rootIdent)) {
-
-        const binding =
-          boundVariablesMap.get(rootIdent)!;
+      if (match) {
+        const binding = match.binding;
+        const initText = node.initializer.getText(sourceFile);
 
         let basePath =
           initText
-            .slice(rootIdent.length)
+            .slice(match.rootName.length)
+            .replace(/\?\./g, '.')
             .replace(/^\./, '');
 
         if (binding.subPath) {
-
           basePath =
             basePath
               ? `${binding.subPath}.${basePath}`
@@ -647,12 +1254,10 @@ export function extractDependenciesFromFile(
         for (
           const element of node.name.elements
         ) {
-
           if (
             ts.isBindingElement(element) &&
             ts.isIdentifier(element.name)
           ) {
-
             const propName =
               element.propertyName &&
               ts.isIdentifier(element.propertyName)
@@ -676,7 +1281,8 @@ export function extractDependenciesFromFile(
                 binding.targetEndpointCandidate,
               targetHttpMethod:
                 binding.httpMethod,
-              isBoundToApi: true
+              isBoundToApi: true,
+              provenance: binding.provenance
             });
           }
         }
@@ -698,21 +1304,15 @@ export function extractDependenciesFromFile(
       ts.isSpreadAssignment(node) &&
       node.expression
     ) {
-
-      const expressionText =
-        node.expression.getText(sourceFile);
-
-      const rootIdent =
-        expressionText.split('.')[0];
-
-      if (boundVariablesMap.has(rootIdent)) {
-
-        const binding =
-          boundVariablesMap.get(rootIdent)!;
+      const match = getBoundVariableFromExpr(node.expression);
+      if (match) {
+        const binding = match.binding;
+        const expressionText = node.expression.getText(sourceFile);
 
         let fieldPath =
           expressionText
-            .slice(rootIdent.length)
+            .slice(match.rootName.length)
+            .replace(/\?\./g, '.')
             .replace(/^\./, '');
 
         if (fieldPath.startsWith('data.')) {
@@ -749,8 +1349,51 @@ export function extractDependenciesFromFile(
             binding.targetEndpointCandidate,
           targetHttpMethod:
             binding.httpMethod,
-          isBoundToApi: true
+          isBoundToApi: true,
+          provenance: binding.provenance
         });
+      }
+    }
+
+    // -------------------------------------------------------
+    // JSX Prop Drilling: <SummaryCard summary={item} />
+    // -------------------------------------------------------
+    if (
+      resolveImportFn &&
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      ts.isIdentifier(node.tagName)
+    ) {
+      const compName = node.tagName.text;
+      const impInfo = importedSymbolSource.get(compName);
+      if (impInfo) {
+        for (const attr of node.attributes.properties) {
+          if (
+            ts.isJsxAttribute(attr) &&
+            ts.isIdentifier(attr.name) &&
+            attr.initializer &&
+            ts.isJsxExpression(attr.initializer) &&
+            attr.initializer.expression
+          ) {
+            const propName = attr.name.text;
+            const match = getBoundVariableFromExpr(attr.initializer.expression);
+            if (match) {
+              const b = match.binding;
+              const exprText = attr.initializer.expression.getText(sourceFile).replace(/\?\./g, '.');
+              let rel = exprText.slice(match.rootName.length).replace(/^\./, '');
+              if (rel.startsWith('data.')) rel = rel.slice(5);
+              else if (rel === 'data') rel = '';
+              const subPath = b.subPath ? (rel ? `${b.subPath}.${rel}` : b.subPath) : rel;
+              forwardedPropBindings.push({
+                targetFile: impInfo.resolvedFile,
+                componentName: impInfo.importedName === 'default' ? compName : impInfo.importedName,
+                propName,
+                targetEndpointCandidate: b.targetEndpointCandidate,
+                httpMethod: b.httpMethod,
+                subPath
+              });
+            }
+          }
+        }
       }
     }
 
@@ -764,6 +1407,10 @@ export function extractDependenciesFromFile(
     serviceId,
     calls,
     fieldUsages,
-    imports
+    imports,
+    exportedBindings,
+    forwardedSetterCalls,
+    forwardedPropBindings,
+    discoveredTypeBindings
   };
 }

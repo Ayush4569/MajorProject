@@ -1,180 +1,308 @@
 'use client';
 
 import React from 'react';
-import { 
-  Server, 
-  Code, 
-  Network, 
-  ShieldCheck, 
-  ArrowRight, 
-  FolderSearch, 
-  GitCommit
+import {
+  Server,
+  Code,
+  Network,
+  ShieldCheck,
+  ArrowRight,
+  FolderSearch,
+  GitCommit,
+  CheckCircle2,
+  Cpu,
+  Sparkles
 } from 'lucide-react';
 import { TabType } from './Navbar';
+import { StaggerGrid, StaggerItem, SurfaceCard } from './MotionPrimitives';
 
 interface DashboardViewProps {
   project: any;
+  architecture?: any;
+  apis?: any[];
   onNavigate: (tab: TabType) => void;
   onLoadSample: () => void;
   isLoading: boolean;
 }
 
-export function DashboardView({ project, onNavigate, onLoadSample, isLoading }: DashboardViewProps) {
+export function DashboardView({
+  project,
+  architecture,
+  apis = [],
+  onNavigate,
+  onLoadSample,
+  isLoading
+}: DashboardViewProps) {
+  const pipelineSteps = [
+    { step: '01', title: 'Topology Profiler', desc: 'Detect monolith, full-stack, or microservices' },
+    { step: '02', title: 'AST & Schema Engine', desc: 'Infer Express & Next.js response trees' },
+    { step: '03', title: 'Cross-File Dataflow', desc: 'Trace hooks, Context & HTTP clients' },
+    { step: '04', title: 'Field Change Proposal', desc: 'Simulate renames, removals, or type edits' },
+    { step: '05', title: 'Impact Evidence', desc: 'Direct, indirect & uncertain breakdown' }
+  ];
+
+  const frameworks: string[] = architecture?.detectedFrameworks || project?.detectedFrameworks || [];
+  const languages: string[] = architecture?.detectedLanguages || project?.detectedLanguages || [];
+
   return (
-    <div className="space-y-8">
-      {/* Hero Banner */}
-      <div className="rounded-xl bg-gradient-to-r from-slate-900 via-indigo-950/40 to-slate-900 border border-slate-800 p-6 sm:p-8 shadow-xl">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+    <div className="space-y-6">
+      {/* Immersive Dark-Mesh Hero Banner */}
+      <section className="relative overflow-hidden rounded-2xl bg-hero-mesh text-white p-6 sm:p-8 shadow-lg shadow-indigo-950/15 border border-slate-800/80">
+        <div className="absolute inset-0 bg-subtle-grid pointer-events-none" />
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-3 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs font-mono">
-              <ShieldCheck className="w-3.5 h-3.5" /> Static AST Analysis Engine
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-medium backdrop-blur-xs">
+              <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+              Static AST Contract &amp; Dependency Intelligence
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-100 tracking-tight">
-              API Change Impact Analyzer
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Predict breaking API changes before they ship.
             </h1>
-            <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-              Scan Node.js / TypeScript codebases, discover microservices and Express/Fastify routes, extract property-level field usages, and simulate breaking API changes using AST graph traversal.
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Automatically map REST endpoints, recursive response schemas, and field-level consumers across services, hooks, and UI components.
             </p>
           </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={onLoadSample}
-                disabled={isLoading}
-                className="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm flex items-center gap-2 transition-all shadow-md shadow-indigo-900/30 cursor-pointer"
-              >
-                {isLoading ? 'Scanning Repository...' : 'Load Sample Payment Repo'}
-                <ArrowRight className="w-4 h-4" />
-              </button>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onLoadSample}
+              disabled={isLoading}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 disabled:opacity-60 text-white font-medium text-sm flex items-center gap-2 transition-all shadow-md shadow-indigo-950/50 cursor-pointer"
+            >
+              {isLoading ? (
+                <>
+                  <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  Scanning...
+                </>
+              ) : (
+                <>
+                  Load Sample Repo
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
 
-              <button
-                onClick={() => onNavigate('scanner')}
-                className="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium text-sm flex items-center gap-2 transition-all cursor-pointer"
-              >
-                <FolderSearch className="w-4 h-4 text-indigo-400" />
-                Scan Repo / GitHub
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('scanner')}
+              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-medium text-sm flex items-center gap-2 transition-colors backdrop-blur-xs cursor-pointer"
+            >
+              <FolderSearch className="w-4 h-4 text-cyan-300" />
+              Scan Local / GitHub
+            </button>
           </div>
         </div>
+      </section>
 
-
-      {/* Metrics Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-lg bg-slate-900 border border-slate-800 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-400">SERVICES</span>
-            <Server className="w-4 h-4 text-indigo-400" />
-          </div>
-          <div className="text-3xl font-bold text-slate-100 font-mono">
-            {project ? project.servicesCount : 0}
-          </div>
-          <p className="text-xs text-slate-500">Detected microservices & modules</p>
-        </div>
-
-        <div className="rounded-lg bg-slate-900 border border-slate-800 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-400">DISCOVERED APIS</span>
-            <Code className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="text-3xl font-bold text-slate-100 font-mono">
-            {project ? project.apisCount : 0}
-          </div>
-          <p className="text-xs text-slate-500">Express & Fastify routes</p>
-        </div>
-
-        <div className="rounded-lg bg-slate-900 border border-slate-800 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-400">CODE REFERENCES</span>
-            <Network className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="text-3xl font-bold text-slate-100 font-mono">
-            {project ? project.referencesCount : 0}
-          </div>
-          <p className="text-xs text-slate-500">Field access & fetch/axios calls</p>
-        </div>
-
-        <div className="rounded-lg bg-slate-900 border border-slate-800 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-mono text-slate-400">SYSTEM STATUS</span>
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          </div>
-          <div className="text-lg font-bold text-slate-100 font-mono mt-1">
-            {project ? 'Active Project Loaded' : 'Ready to Scan'}
-          </div>
-          <p className="text-xs text-slate-500">PostgreSQL + Drizzle active</p>
-        </div>
-      </div>
-
-      {/* Core Pipeline Card */}
-      <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 space-y-4">
-        <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-          <Network className="w-4 h-4 text-indigo-400" />
-          Core Analyzer Pipeline
-        </h2>
-
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3 pt-2">
-          {[
-            { step: '1', title: 'Repo Scanner', desc: 'Find TS/JS microservices' },
-            { step: '2', title: 'AST Analysis', desc: 'Detect routes & field usages' },
-            { step: '3', title: 'Graph Builder', desc: 'Service, API & Field nodes' },
-            { step: '4', title: 'Change Proposer', desc: 'Simulate API contract edits' },
-            { step: '5', title: 'Impact Report', desc: 'BFS/DFS evidence propagation' }
-          ].map((item, idx) => (
-            <div key={idx} className="p-4 rounded-lg bg-slate-950 border border-slate-800/80 relative space-y-1">
-              <div className="w-6 h-6 rounded-full bg-indigo-600/30 text-indigo-400 text-xs font-mono flex items-center justify-center font-bold">
-                {item.step}
+      {/* Staggered KPI Metrics */}
+      <StaggerGrid className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StaggerItem>
+          <SurfaceCard hover className="p-5 relative overflow-hidden">
+            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-indigo-500 to-violet-500" />
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Services</span>
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center">
+                <Server className="w-4 h-4 text-indigo-600" />
               </div>
-              <div className="font-semibold text-sm text-slate-200">{item.title}</div>
-              <p className="text-xs text-slate-400">{item.desc}</p>
             </div>
-          ))}
-        </div>
-      </div>
+            {isLoading && !project ? (
+              <div className="h-8 w-16 bg-slate-100 rounded animate-pulse mt-3" />
+            ) : (
+              <div className="text-3xl font-bold text-slate-900 font-mono mt-2">
+                {project ? project.servicesCount : 0}
+              </div>
+            )}
+            <p className="text-xs text-slate-500 mt-1">Workspaces &amp; service units</p>
+          </SurfaceCard>
+        </StaggerItem>
 
-      {/* Quick Action Navigation Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div 
-          onClick={() => onNavigate('catalog')}
-          className="p-5 rounded-xl bg-slate-900 hover:bg-slate-800/80 border border-slate-800 transition-all cursor-pointer group space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <Server className="w-5 h-5 text-indigo-400 group-hover:scale-110 transition-transform" />
-            <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-1 transition-all" />
-          </div>
-          <div>
-            <h3 className="font-bold text-slate-100 text-sm">Service Catalog</h3>
-            <p className="text-xs text-slate-400 mt-1">Explore all detected microservices, endpoints, and response schemas.</p>
-          </div>
-        </div>
+        <StaggerItem>
+          <SurfaceCard hover className="p-5 relative overflow-hidden">
+            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-500" />
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Discovered APIs</span>
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center">
+                <Code className="w-4 h-4 text-emerald-600" />
+              </div>
+            </div>
+            {isLoading && !project ? (
+              <div className="h-8 w-16 bg-slate-100 rounded animate-pulse mt-3" />
+            ) : (
+              <div className="text-3xl font-bold text-slate-900 font-mono mt-2">
+                {project ? project.apisCount : 0}
+              </div>
+            )}
+            <p className="text-xs text-slate-500 mt-1">Express &amp; Next.js routes</p>
+          </SurfaceCard>
+        </StaggerItem>
 
-        <div 
-          onClick={() => onNavigate('graph')}
-          className="p-5 rounded-xl bg-slate-900 hover:bg-slate-800/80 border border-slate-800 transition-all cursor-pointer group space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <Network className="w-5 h-5 text-emerald-400 group-hover:scale-110 transition-transform" />
-            <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-emerald-400 group-hover:translate-x-1 transition-all" />
-          </div>
-          <div>
-            <h3 className="font-bold text-slate-100 text-sm">Architecture Graph</h3>
-            <p className="text-xs text-slate-400 mt-1">View interactive multi-tier graph connecting Services, APIs, and Files.</p>
-          </div>
-        </div>
+        <StaggerItem>
+          <SurfaceCard hover className="p-5 relative overflow-hidden">
+            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-amber-500 to-orange-500" />
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">References</span>
+              <div className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-100 flex items-center justify-center">
+                <Network className="w-4 h-4 text-amber-600" />
+              </div>
+            </div>
+            {isLoading && !project ? (
+              <div className="h-8 w-16 bg-slate-100 rounded animate-pulse mt-3" />
+            ) : (
+              <div className="text-3xl font-bold text-slate-900 font-mono mt-2">
+                {project ? project.referencesCount : 0}
+              </div>
+            )}
+            <p className="text-xs text-slate-500 mt-1">Field-level consumer links</p>
+          </SurfaceCard>
+        </StaggerItem>
 
-        <div 
-          onClick={() => onNavigate('analyzer')}
-          className="p-5 rounded-xl bg-slate-900 hover:bg-slate-800/80 border border-slate-800 transition-all cursor-pointer group space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <GitCommit className="w-5 h-5 text-amber-400 group-hover:scale-110 transition-transform" />
-            <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 group-hover:translate-x-1 transition-all" />
+        <StaggerItem>
+          <SurfaceCard hover className="p-5 relative overflow-hidden">
+            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-cyan-500 to-blue-500" />
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Active Target</span>
+              <div className="w-8 h-8 rounded-lg bg-cyan-50 border border-cyan-100 flex items-center justify-center">
+                <CheckCircle2 className="w-4 h-4 text-cyan-600" />
+              </div>
+            </div>
+            <div className="text-base font-bold text-slate-900 mt-2.5 truncate">
+              {project ? project.name : 'No Repo Loaded'}
+            </div>
+            <p className="text-xs text-indigo-600 mt-1 font-mono font-medium">
+              {project?.topology || project?.architectureType || 'Awaiting scan'}
+            </p>
+          </SurfaceCard>
+        </StaggerItem>
+      </StaggerGrid>
+
+      {/* Asymmetric Two-Column Lower Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: Telemetry & Recent Endpoints */}
+        <SurfaceCard className="lg:col-span-7 p-6 space-y-5">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-indigo-600" />
+                Repository Telemetry &amp; Endpoints
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Detected stack and sample discovered routes in the active project
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('catalog')}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700 flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              View All <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <div>
-            <h3 className="font-bold text-slate-100 text-sm">API Change Analyzer</h3>
-            <p className="text-xs text-slate-400 mt-1">Select an API field, propose a rename or deletion, and run impact traversal.</p>
+
+          {(languages.length > 0 || frameworks.length > 0) && (
+            <div className="flex flex-wrap gap-1.5">
+              {languages.map((lang) => (
+                <span
+                  key={lang}
+                  className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-mono"
+                >
+                  {lang}
+                </span>
+              ))}
+              {frameworks.map((fw) => (
+                <span
+                  key={fw}
+                  className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[11px] font-mono"
+                >
+                  {fw}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {apis.length > 0 ? (
+            <div className="space-y-2">
+              {apis.slice(0, 4).map((api) => (
+                <div
+                  key={api.id}
+                  onClick={() => onNavigate('catalog')}
+                  className="p-3 rounded-xl bg-slate-50/80 hover:bg-indigo-50/40 border border-slate-200/80 hover:border-indigo-200 transition-all cursor-pointer flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-mono font-semibold text-indigo-700 shrink-0">
+                      {api.method}
+                    </span>
+                    <span className="font-mono text-xs font-medium text-slate-800 truncate">
+                      {api.endpoint}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                    {api.responseFields?.length || 0} fields
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="p-6 rounded-xl bg-slate-50 border border-slate-200/80 text-center text-xs text-slate-500">
+              Scan a repository to inspect discovered endpoints and field schemas.
+            </div>
+          )}
+
+          {/* Contextual Action Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('catalog')}
+              className="text-left p-4 rounded-xl bg-gradient-to-br from-slate-50 to-indigo-50/40 border border-slate-200 hover:border-indigo-300 transition-all cursor-pointer group flex items-center justify-between"
+            >
+              <div>
+                <div className="font-semibold text-slate-900 text-xs">Service Catalog</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Browse endpoints &amp; schemas</div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 transition-all" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('analyzer')}
+              className="text-left p-4 rounded-xl bg-gradient-to-br from-slate-50 to-violet-50/50 border border-slate-200 hover:border-violet-300 transition-all cursor-pointer group flex items-center justify-between"
+            >
+              <div>
+                <div className="font-semibold text-slate-900 text-xs">Change Analyzer</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Simulate field-level edits</div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-violet-600 group-hover:translate-x-0.5 transition-all" />
+            </button>
           </div>
-        </div>
+        </SurfaceCard>
+
+        {/* Right: 5-Stage Pipeline */}
+        <SurfaceCard className="lg:col-span-5 p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-indigo-600" />
+              AST Analysis Pipeline
+            </h2>
+            <span className="text-[11px] font-mono text-slate-500">5 Stages</span>
+          </div>
+
+          <div className="space-y-2.5">
+            {pipelineSteps.map((item) => (
+              <div
+                key={item.step}
+                className="flex items-start gap-3 p-3 rounded-xl bg-slate-50/80 border border-slate-200/70"
+              >
+                <span className="px-2 py-0.5 rounded-md bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-[10px] font-mono font-semibold shrink-0 mt-0.5">
+                  {item.step}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900">{item.title}</div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{item.desc}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SurfaceCard>
       </div>
     </div>
   );

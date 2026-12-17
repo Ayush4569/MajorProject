@@ -1,8 +1,22 @@
 'use client';
 
 import React, { useState } from 'react';
-import { FolderSearch, Play, CheckCircle2, AlertCircle, FileCode, Server, Github, Layers, Cpu } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  FolderSearch,
+  Play,
+  CheckCircle2,
+  AlertCircle,
+  FileCode,
+  Server,
+  Github,
+  Layers,
+  Cpu,
+  AlertTriangle,
+  Sparkles
+} from 'lucide-react';
 import { GitHubConnectModal } from './GitHubConnectModal';
+import { SurfaceCard } from './MotionPrimitives';
 
 interface RepoScannerViewProps {
   onScan: (repoPath: string) => void;
@@ -31,161 +45,224 @@ export function RepoScannerView({
     onScan(inputPath.trim() || 'sample');
   };
 
-  const activeArch = architecture || (project?.architectureType ? { architectureType: project.architectureType, reasons: project.architectureReasons } : null);
+  const activeArch =
+    architecture ||
+    (project?.architectureType
+      ? {
+          architectureType: project.architectureType,
+          topology: project.topology,
+          reasons: project.architectureReasons,
+          detectedFrameworks: project.detectedFrameworks,
+          detectedLanguages: project.detectedLanguages
+        }
+      : null);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <FolderSearch className="w-5 h-5 text-indigo-400" />
-            Repository Scanner
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-400">
-            Analyze Monolithic or Microservice JavaScript repositories from local disk or GitHub.
-          </p>
-        </div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Left Column: Ingestion Launchpad */}
+      <div className="lg:col-span-5 space-y-4">
+        <SurfaceCard className="p-6 space-y-5">
+          <div className="space-y-1">
+            <h1 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <FolderSearch className="w-5 h-5 text-indigo-600" />
+              Scan Repository
+            </h1>
+            <p className="text-xs text-slate-500">
+              Analyze any local TypeScript/JavaScript project or import directly from GitHub.
+            </p>
+          </div>
 
-        {/* GitHub Import Trigger */}
-        <button
-          onClick={() => setIsGitHubModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-slate-900 border border-indigo-500/40 hover:border-indigo-500 text-indigo-300 hover:text-indigo-200 font-medium text-xs flex items-center gap-2 transition-all cursor-pointer shadow-lg shadow-indigo-950/40 self-start sm:self-auto"
-        >
-          <Github className="w-4 h-4 text-indigo-400" />
-          Connect GitHub Repo
-        </button>
-      </div>
-
-      {/* Path Input Form */}
-      <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 space-y-4 shadow-lg">
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-mono text-slate-300 mb-2">
-              LOCAL REPOSITORY ABSOLUTE PATH
-            </label>
-            <div className="flex flex-col sm:flex-row gap-3">
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                Local Absolute Path
+              </label>
               <input
                 type="text"
                 value={inputPath}
                 onChange={(e) => setInputPath(e.target.value)}
-                placeholder="/path/to/your/nodejs-monolith-or-microservices (Leave blank for sample repo)"
-                className="flex-1 px-4 py-2.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 font-mono text-sm focus:outline-none focus:border-indigo-500 transition-colors"
+                placeholder="/path/to/repository (blank = sample)"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 placeholder-slate-400 font-mono text-xs focus:outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 transition-all"
               />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60 text-white font-medium text-sm flex items-center justify-center gap-2 transition-all shadow-sm shadow-indigo-500/20 cursor-pointer"
+            >
+              {isLoading ? (
+                <>
+                  <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  Running AST Scan...
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  Start Repository Scan
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="pt-2 border-t border-slate-100 space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Quick Sources
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
               <button
-                type="submit"
-                disabled={isLoading}
-                className="px-6 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shadow-indigo-900/30"
+                type="button"
+                onClick={() => {
+                  setInputPath('sample');
+                  onScan('sample');
+                }}
+                className="w-full p-3 rounded-xl bg-slate-50 hover:bg-indigo-50/60 border border-slate-200 hover:border-indigo-200 text-left flex items-center gap-2.5 transition-all cursor-pointer"
               >
-                {isLoading ? (
-                  <>
-                    <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin"></span>
-                    Scanning AST & Tiers...
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4" />
-                    Start Scan
-                  </>
-                )}
+                <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-semibold text-slate-800">Sample Payment Monorepo</div>
+                  <div className="text-[11px] text-slate-500">4-service microservice fixture</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsGitHubModalOpen(true)}
+                className="w-full p-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-left flex items-center gap-2.5 transition-all cursor-pointer shadow-xs"
+              >
+                <Github className="w-4 h-4 text-indigo-300 shrink-0" />
+                <div>
+                  <div className="text-xs font-semibold">Connect GitHub Repository</div>
+                  <div className="text-[11px] text-slate-400">Import public or private repos via PAT</div>
+                </div>
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span className="font-mono text-slate-500">Presets:</span>
-            <button
-              type="button"
-              onClick={() => {
-                setInputPath('sample');
-                onScan('sample');
-              }}
-              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-400 border border-slate-700 text-xs font-mono transition-colors cursor-pointer"
-            >
-              Load Sample Payment Monorepo
-            </button>
-          </div>
-        </form>
-
-        {error && (
-          <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-3">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+          <AnimatePresence>
+            {error && (
+              <motion.div
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </SurfaceCard>
       </div>
 
-      {/* Current Scan Results */}
-      {project && (
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 pb-4 gap-3">
-            <div className="flex items-center gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-              <div>
-                <h3 className="font-bold text-slate-100 text-base flex items-center gap-2">
-                  {project.name}
-                  {project.isGitHub && (
-                    <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono border border-indigo-500/30">
-                      GitHub ({project.githubBranch})
+      {/* Right Column: Scan Telemetry */}
+      <div className="lg:col-span-7">
+        <AnimatePresence mode="wait">
+          {project ? (
+            <motion.div
+              key={project.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25 }}
+            >
+              <SurfaceCard className="p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-bold text-slate-900 text-base flex flex-wrap items-center gap-2">
+                        <span className="truncate">{project.name}</span>
+                        {project.isGitHub && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-mono border border-indigo-200">
+                            GitHub • {project.githubBranch}
+                          </span>
+                        )}
+                      </h2>
+                      <p className="text-xs font-mono text-slate-500 truncate mt-0.5">{project.path}</p>
+                    </div>
+                  </div>
+
+                  {activeArch && (
+                    <span className="px-3 py-1 rounded-full bg-gradient-to-r from-indigo-50 to-violet-50 text-indigo-700 border border-indigo-200 text-xs font-mono font-semibold flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+                      <Layers className="w-3.5 h-3.5" />
+                      {activeArch.topology || activeArch.architectureType}
                     </span>
                   )}
-                </h3>
-                <p className="text-xs font-mono text-slate-400 truncate max-w-xl">{project.path}</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-1">
+                    <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+                      <Server className="w-3.5 h-3.5 text-indigo-600" />
+                      Services
+                    </div>
+                    <div className="text-2xl font-bold text-slate-900 font-mono">{project.servicesCount}</div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-1">
+                    <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+                      <FileCode className="w-3.5 h-3.5 text-emerald-600" />
+                      Discovered APIs
+                    </div>
+                    <div className="text-2xl font-bold text-slate-900 font-mono">{project.apisCount}</div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-1">
+                    <div className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5 text-amber-600" />
+                      References
+                    </div>
+                    <div className="text-2xl font-bold text-slate-900 font-mono">{project.referencesCount}</div>
+                  </div>
+                </div>
+
+                {project.analysisCoverage?.warnings && project.analysisCoverage.warnings.length > 0 && (
+                  <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 text-xs space-y-1.5">
+                    <div className="font-semibold text-amber-900 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600" />
+                      Analysis Coverage Warnings
+                    </div>
+                    <ul className="list-disc list-inside text-amber-800 space-y-0.5 font-mono text-[11px]">
+                      {project.analysisCoverage.warnings.map((w: string, idx: number) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {activeArch?.reasons && activeArch.reasons.length > 0 && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-2">
+                    <div className="font-semibold text-slate-700 text-[11px] uppercase tracking-wider">
+                      Architecture Detection Heuristics
+                    </div>
+                    <ul className="space-y-1 text-slate-600 font-mono text-[11px]">
+                      {activeArch.reasons.map((reason: string, idx: number) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="text-indigo-500 mt-0.5">•</span>
+                          <span>{reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </SurfaceCard>
+            </motion.div>
+          ) : (
+            <SurfaceCard className="p-12 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center mx-auto">
+                <FolderSearch className="w-6 h-6 text-indigo-600" />
               </div>
-            </div>
-
-            {activeArch && (
-              <span className={`px-3 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-1.5 self-start sm:self-auto ${
-                activeArch.architectureType === 'MONOLITH'
-                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                  : 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
-              }`}>
-                <Layers className="w-3.5 h-3.5" />
-                {activeArch.architectureType === 'MONOLITH' ? 'Monolithic Application' : 'Microservices Architecture'}
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800/80 space-y-1">
-              <div className="text-xs font-mono text-slate-400 flex items-center gap-1.5">
-                <Server className="w-3.5 h-3.5 text-indigo-400" />
-                Services / Modules Detected
-              </div>
-              <div className="text-2xl font-bold text-slate-100 font-mono">{project.servicesCount}</div>
-            </div>
-
-            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800/80 space-y-1">
-              <div className="text-xs font-mono text-slate-400 flex items-center gap-1.5">
-                <FileCode className="w-3.5 h-3.5 text-emerald-400" />
-                Discovered APIs
-              </div>
-              <div className="text-2xl font-bold text-slate-100 font-mono">{project.apisCount}</div>
-            </div>
-
-            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800/80 space-y-1">
-              <div className="text-xs font-mono text-slate-400 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-amber-400" />
-                Dependencies Extracted
-              </div>
-              <div className="text-2xl font-bold text-slate-100 font-mono">{project.referencesCount}</div>
-            </div>
-          </div>
-
-          {activeArch?.reasons && activeArch.reasons.length > 0 && (
-            <div className="mt-3 p-3 rounded-lg bg-slate-950/60 border border-slate-800 text-xs space-y-1">
-              <div className="font-mono text-slate-400 font-semibold text-[11px]">ARCHITECTURE DETECTION HEURISTICS</div>
-              <ul className="list-disc list-inside text-slate-400 space-y-0.5 font-mono text-[11px]">
-                {activeArch.reasons.map((reason: string, idx: number) => (
-                  <li key={idx}>{reason}</li>
-                ))}
-              </ul>
-            </div>
+              <h3 className="text-sm font-semibold text-slate-900">Ready to Profile Repository</h3>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                Enter a local directory path or connect your GitHub account on the left to begin static AST discovery.
+              </p>
+            </SurfaceCard>
           )}
-        </div>
-      )}
+        </AnimatePresence>
+      </div>
 
-      {/* GitHub Connect Modal */}
       <GitHubConnectModal
         isOpen={isGitHubModalOpen}
         onClose={() => setIsGitHubModalOpen(false)}

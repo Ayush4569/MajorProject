@@ -1,11 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Navbar, TabType } from './components/Navbar';
+import { MotionConfig, AnimatePresence, motion } from 'framer-motion';
+import { SidebarNav, TopCommandBar, TabType } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { RepoScannerView } from './components/RepoScannerView';
 import { ServiceCatalogView } from './components/ServiceCatalogView';
-import { ArchitectureGraphView } from './components/ArchitectureGraphView';
 import { ChangeAnalyzerView } from './components/ChangeAnalyzerView';
 import { ImpactReportView } from './components/ImpactReportView';
 import { GitHubConnectModal } from './components/GitHubConnectModal';
@@ -19,14 +19,13 @@ export default function Home() {
   const [services, setServices] = useState<any[]>([]);
   const [apis, setApis] = useState<any[]>([]);
   const [selectedApiId, setSelectedApiId] = useState<string>('');
-  const [nodes, setNodes] = useState<any[]>([]);
-  const [edges, setEdges] = useState<any[]>([]);
   const [impactReport, setImpactReport] = useState<any>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [isGitHubModalOpen, setIsGitHubModalOpen] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
-  // Auto-scan sample monorepo on initial mount so user immediately sees live data
   useEffect(() => {
     handleScanRepository('sample');
   }, []);
@@ -51,16 +50,6 @@ export default function Home() {
       setArchitecture(data.architecture || null);
       setServices(data.services || []);
       setApis(data.apis || []);
-
-      // Fetch Graph Data
-      if (data.project && data.project.id) {
-        const graphRes = await fetch(`${API_BASE}/projects/${data.project.id}/graph`);
-        if (graphRes.ok) {
-          const graphData = await graphRes.json();
-          setNodes(graphData.nodes || []);
-          setEdges(graphData.edges || []);
-        }
-      }
     } catch (err: any) {
       console.error('Scan error:', err);
       setError(err.message || 'Failed to connect to backend server. Make sure backend is running on port 8000.');
@@ -97,16 +86,6 @@ export default function Home() {
       setArchitecture(data.architecture || null);
       setServices(data.services || []);
       setApis(data.apis || []);
-
-      // Fetch Graph Data
-      if (data.project && data.project.id) {
-        const graphRes = await fetch(`${API_BASE}/projects/${data.project.id}/graph`);
-        if (graphRes.ok) {
-          const graphData = await graphRes.json();
-          setNodes(graphData.nodes || []);
-          setEdges(graphData.edges || []);
-        }
-      }
     } catch (err: any) {
       console.error('GitHub analysis error:', err);
       setError(err.message || 'GitHub repository analysis failed');
@@ -148,89 +127,112 @@ export default function Home() {
     }
   };
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        activeProjectName={project ? project.name : undefined}
-        architectureType={project?.architectureType || architecture?.architectureType}
-        hasActiveReport={!!impactReport}
-        onOpenGitHubModal={() => setIsGitHubModalOpen(true)}
-      />
+  const topologyLabel = architecture?.topology || project?.topology || project?.architectureType;
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            project={project}
-            onNavigate={setActiveTab}
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-ambient-canvas text-slate-900 flex font-sans">
+        <SidebarNav
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          activeProjectName={project?.name}
+          architectureType={topologyLabel}
+          hasActiveReport={!!impactReport}
+          onOpenGitHubModal={() => setIsGitHubModalOpen(true)}
+          isCollapsed={sidebarCollapsed}
+          setIsCollapsed={setSidebarCollapsed}
+          mobileOpen={mobileMenuOpen}
+          setMobileOpen={setMobileMenuOpen}
+        />
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          <TopCommandBar
+            activeTab={activeTab}
+            activeProjectName={project?.name}
+            architectureType={topologyLabel}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onOpenGitHubModal={() => setIsGitHubModalOpen(true)}
             onLoadSample={() => handleScanRepository('sample')}
             isLoading={isLoading}
           />
-        )}
 
-        {activeTab === 'scanner' && (
-          <RepoScannerView
-            onScan={handleScanRepository}
-            onGitHubAnalyze={handleGitHubAnalyze}
-            isLoading={isLoading}
-            project={project}
-            architecture={architecture}
-            error={error}
-            apiBase={API_BASE}
-          />
-        )}
+          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              >
+                {activeTab === 'dashboard' && (
+                  <DashboardView
+                    project={project}
+                    architecture={architecture}
+                    apis={apis}
+                    onNavigate={setActiveTab}
+                    onLoadSample={() => handleScanRepository('sample')}
+                    isLoading={isLoading}
+                  />
+                )}
 
-        {activeTab === 'catalog' && (
-          <ServiceCatalogView
-            services={services}
-            apis={apis}
-            onProposeChange={(apiId) => {
-              setSelectedApiId(apiId);
-              setActiveTab('analyzer');
-            }}
-          />
-        )}
+                {activeTab === 'scanner' && (
+                  <RepoScannerView
+                    onScan={handleScanRepository}
+                    onGitHubAnalyze={handleGitHubAnalyze}
+                    isLoading={isLoading}
+                    project={project}
+                    architecture={architecture}
+                    error={error}
+                    apiBase={API_BASE}
+                  />
+                )}
 
-        {activeTab === 'graph' && (
-          <ArchitectureGraphView
-            nodes={nodes}
-            edges={edges}
-          />
-        )}
+                {activeTab === 'catalog' && (
+                  <ServiceCatalogView
+                    services={services}
+                    apis={apis}
+                    onProposeChange={(apiId) => {
+                      setSelectedApiId(apiId);
+                      setActiveTab('analyzer');
+                    }}
+                  />
+                )}
 
-        {activeTab === 'analyzer' && (
-          <ChangeAnalyzerView
-            projectId={project ? project.id : ''}
-            apis={apis}
-            initialSelectedApiId={selectedApiId}
-            onAnalyze={handleRunImpactAnalysis}
-            isLoading={isLoading}
-            error={error}
-          />
-        )}
+                {activeTab === 'analyzer' && (
+                  <ChangeAnalyzerView
+                    projectId={project ? project.id : ''}
+                    apis={apis}
+                    initialSelectedApiId={selectedApiId}
+                    onAnalyze={handleRunImpactAnalysis}
+                    isLoading={isLoading}
+                    error={error}
+                  />
+                )}
 
-        {activeTab === 'report' && (
-          <ImpactReportView
-            report={impactReport}
-            onNewAnalysis={() => setActiveTab('analyzer')}
-          />
-        )}
-      </main>
+                {activeTab === 'report' && (
+                  <ImpactReportView
+                    report={impactReport}
+                    onNewAnalysis={() => setActiveTab('analyzer')}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </main>
 
-      <GitHubConnectModal
-        isOpen={isGitHubModalOpen}
-        onClose={() => setIsGitHubModalOpen(false)}
-        apiBase={API_BASE}
-        onSelectRepo={handleGitHubAnalyze}
-        isLoading={isLoading}
-      />
+          <footer className="border-t border-slate-200/70 bg-white/50 backdrop-blur-xs py-3.5 px-6 text-center text-xs text-slate-500">
+            API Change Impact Analyzer • Static AST Dependency &amp; Contract Intelligence
+          </footer>
+        </div>
 
-      {/* Footer */}
-      <footer className="border-t border-slate-900 bg-slate-950 py-6 text-center text-xs text-slate-500 font-mono">
-        <p>API Change Impact Analyzer • Monolithic & Microservice AST Traversal & GitHub Integration</p>
-      </footer>
-    </div>
+        <GitHubConnectModal
+          isOpen={isGitHubModalOpen}
+          onClose={() => setIsGitHubModalOpen(false)}
+          apiBase={API_BASE}
+          onSelectRepo={handleGitHubAnalyze}
+          isLoading={isLoading}
+        />
+      </div>
+    </MotionConfig>
   );
 }
-

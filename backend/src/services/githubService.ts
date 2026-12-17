@@ -26,17 +26,29 @@ export interface GitHubBranch {
   protected: boolean;
 }
 
+async function parseGitHubError(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (body?.message) return `${res.status} ${body.message}`;
+  } catch {
+    // ignore JSON parse error
+  }
+  return `${res.status} ${res.statusText || fallback}`.trim();
+}
+
 export async function validateGitHubToken(token: string): Promise<GitHubUser> {
+  const cleanToken = token.trim();
   const res = await fetch('https://api.github.com/user', {
     headers: {
-      'Authorization': `Bearer ${token}`,
+      'Authorization': `Bearer ${cleanToken}`,
       'User-Agent': 'API-Impact-Analyzer-App',
       'Accept': 'application/vnd.github.v3+json'
     }
   });
 
   if (!res.ok) {
-    throw new Error(`GitHub token verification failed: ${res.statusText}`);
+    const detail = await parseGitHubError(res, 'Unauthorized');
+    throw new Error(`GitHub token verification failed: ${detail}`);
   }
 
   const data = await res.json();

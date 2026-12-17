@@ -7,8 +7,7 @@ import {
 } from '../services/githubService.js';
 import { scanRepository } from '../analyzer/scanner.js';
 import { buildArchitectureGraph } from '../analyzer/graphBuilder.js';
-import { inMemStore } from '../db/index.js';
-import { activeGraphs } from './projects.js';
+import { saveProjectAnalysis } from '../db/repository.js';
 
 export const githubRouter = Router();
 
@@ -102,7 +101,6 @@ githubRouter.post('/analyze', async (req, res) => {
 
     // 3. Build Architecture Graph
     const graph = buildArchitectureGraph(scanResult, projectId);
-    activeGraphs.set(projectId, graph);
 
     const projectRecord = {
       id: projectId,
@@ -113,19 +111,24 @@ githubRouter.post('/analyze', async (req, res) => {
       githubRepo: repo,
       githubBranch: branch,
       architectureType: graph.architecture.architectureType,
+      topology: graph.architecture.topology,
       architectureReasons: graph.architecture.reasons,
+      detectedFrameworks: graph.architecture.detectedFrameworks || [],
+      detectedLanguages: graph.architecture.detectedLanguages || [],
+      analysisCoverage: graph.analysisCoverage,
       servicesCount: graph.services.length,
       apisCount: graph.apis.length,
       referencesCount: graph.codeReferences.length,
       createdAt: new Date().toISOString()
     };
 
-    inMemStore.projects.set(projectId, projectRecord);
+    await saveProjectAnalysis(projectRecord, graph);
 
     return res.status(201).json({
       success: true,
       project: projectRecord,
       architecture: graph.architecture,
+      analysisCoverage: graph.analysisCoverage,
       services: graph.services,
       apis: graph.apis,
       graph: {
