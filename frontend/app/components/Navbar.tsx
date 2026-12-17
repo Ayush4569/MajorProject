@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -8,338 +8,408 @@ import {
   Server,
   GitCommit,
   ShieldAlert,
-  Terminal,
+  Search,
   Github,
-  Layers,
-  ChevronLeft,
-  ChevronRight,
   Menu,
   X,
-  Sparkles
+  ArrowUpRight,
+  Layers,
+  Command,
+  FolderGit2,
+  Sun,
+  Moon
 } from 'lucide-react';
+import type { ProjectRecord, ApiEndpointRecord } from '../types/analyzer';
 
 export type TabType = 'dashboard' | 'scanner' | 'catalog' | 'analyzer' | 'report';
 
-interface NavbarProps {
+interface TopNavbarProps {
   activeTab: TabType;
   setActiveTab: (tab: TabType) => void;
-  activeProjectName?: string;
-  architectureType?: string;
-  hasActiveReport?: boolean;
-  onOpenGitHubModal?: () => void;
-  onLoadSample?: () => void;
-  isLoading?: boolean;
+  hasProject: boolean;
+  projectName?: string;
+  apisCount: number;
+  hasReport: boolean;
+  onOpenGitHub: () => void;
+  savedProjects: ProjectRecord[];
+  apis: ApiEndpointRecord[];
+  onSelectSavedProject: (projectId: string) => void;
+  onSelectApiForAnalysis: (apiId: string) => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
-const NAV_GROUPS: Array<{
-  title: string;
-  items: Array<{ id: TabType; label: string; icon: React.ComponentType<{ className?: string }>; badge?: boolean }>;
-}> = [
-  {
-    title: 'Overview',
-    items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }]
-  },
-  {
-    title: 'Discovery',
-    items: [
-      { id: 'scanner', label: 'Repo Scanner', icon: FolderSearch },
-      { id: 'catalog', label: 'Service Catalog', icon: Server }
-    ]
-  },
-  {
-    title: 'Impact Engine',
-    items: [
-      { id: 'analyzer', label: 'Change Analyzer', icon: GitCommit },
-      { id: 'report', label: 'Impact Report', icon: ShieldAlert, badge: true }
-    ]
-  }
+const NAV_ITEMS: { id: TabType; label: string; icon: React.ReactNode }[] = [
+  { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
+  { id: 'scanner', label: 'Repositories', icon: <FolderSearch className="w-3.5 h-3.5" /> },
+  { id: 'catalog', label: 'Services', icon: <Server className="w-3.5 h-3.5" /> },
+  { id: 'analyzer', label: 'Analyzer', icon: <GitCommit className="w-3.5 h-3.5" /> },
+  { id: 'report', label: 'Report', icon: <ShieldAlert className="w-3.5 h-3.5" /> }
 ];
 
-const TAB_TITLES: Record<TabType, { title: string; subtitle: string }> = {
-  dashboard: { title: 'Workspace Overview', subtitle: 'Architecture telemetry & quick actions' },
-  scanner: { title: 'Repository Scanner', subtitle: 'Local filesystem & GitHub AST ingestion' },
-  catalog: { title: 'Service & API Catalog', subtitle: 'Discovered endpoints & inferred schemas' },
-  analyzer: { title: 'API Change Analyzer', subtitle: 'Field-level contract change simulation' },
-  report: { title: 'Impact Report', subtitle: 'Direct, indirect & uncertain consumer evidence' }
-};
-
-export function SidebarNav({
+export function TopNavbar({
   activeTab,
   setActiveTab,
-  activeProjectName,
-  architectureType,
-  hasActiveReport,
-  onOpenGitHubModal,
-  isCollapsed,
-  setIsCollapsed,
-  mobileOpen,
-  setMobileOpen
-}: NavbarProps & {
-  isCollapsed: boolean;
-  setIsCollapsed: (v: boolean) => void;
-  mobileOpen: boolean;
-  setMobileOpen: (v: boolean) => void;
-}) {
-  const renderSidebarBody = (compact: boolean) => (
-    <div className="flex flex-col h-full bg-[#0b1120] text-slate-200 border-r border-slate-800/80 select-none">
-      {/* Brand Header */}
-      <div className={`h-15 flex items-center border-b border-slate-800/80 px-3.5 ${compact ? 'justify-center' : 'justify-between'}`}>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('dashboard');
-            setMobileOpen(false);
-          }}
-          className="flex items-center gap-2.5 cursor-pointer group min-w-0"
-        >
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-indigo-600 via-violet-600 to-cyan-500 flex items-center justify-center text-white shadow-md shadow-indigo-950/60 shrink-0">
-            <Terminal className="w-4 h-4" />
-          </div>
-          {!compact && (
-            <div className="text-left min-w-0">
-              <div className="font-semibold text-white text-sm tracking-tight truncate">
+  hasProject,
+  projectName,
+  apisCount,
+  hasReport,
+  onOpenGitHub,
+  savedProjects,
+  apis,
+  onSelectSavedProject,
+  onSelectApiForAnalysis,
+  theme,
+  onToggleTheme
+}: TopNavbarProps) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const filteredProjects = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return savedProjects.slice(0, 5);
+    return savedProjects.filter(
+      (p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q)
+    );
+  }, [savedProjects, query]);
+
+  const filteredApis = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return apis.slice(0, 6);
+    return apis
+      .filter(
+        (a) =>
+          a.endpoint.toLowerCase().includes(q) ||
+          a.method.toLowerCase().includes(q) ||
+          a.filePath.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [apis, query]);
+
+  return (
+    <>
+      <header className="sticky top-0 z-40 w-full border-b border-slate-200/70 dark:border-white/10 bg-white/75 dark:bg-[#09090b]/80 backdrop-blur-xl transition-colors">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          {/* Left: Brand Identity */}
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className="flex items-center gap-2.5 group cursor-pointer"
+            >
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-slate-900 via-indigo-900 to-indigo-600 dark:from-amber-500 dark:via-amber-600 dark:to-orange-600 flex items-center justify-center shadow-sm shadow-indigo-500/20 dark:shadow-amber-500/20 group-hover:scale-105 transition-transform">
+                <Layers className="w-4 h-4 text-white dark:text-zinc-950" />
+              </div>
+              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-100">
                 ImpactLens
-              </div>
-              <div className="text-[10px] font-mono text-indigo-300/80 truncate">
-                AST Contract Engine
-              </div>
-            </div>
-          )}
-        </button>
+              </span>
+            </button>
 
-        {!compact && (
-          <button
-            type="button"
-            onClick={() => setIsCollapsed(true)}
-            title="Collapse sidebar"
-            className="hidden lg:flex p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-
-      {/* Expand button when collapsed */}
-      {compact && (
-        <div className="hidden lg:flex justify-center pt-3">
-          <button
-            type="button"
-            onClick={() => setIsCollapsed(false)}
-            title="Expand sidebar"
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Navigation Groups */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.title} className="space-y-1">
-            {!compact && (
-              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
-                {group.title}
+            {hasProject && projectName && (
+              <div className="hidden xl:flex items-center gap-1.5 pl-3 border-l border-slate-200/80 dark:border-white/10 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                <span className="text-xs font-medium text-slate-600 dark:text-zinc-400 truncate max-w-[150px]">
+                  {projectName}
+                </span>
               </div>
             )}
-            {group.items.map((item) => {
-              const Icon = item.icon;
+          </div>
+
+          {/* Center: Floating Minimal Navigation */}
+          <nav className="hidden md:flex items-center gap-1 p-1 rounded-full bg-slate-100/75 dark:bg-white/5 border border-slate-200/70 dark:border-white/10">
+            {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileOpen(false);
-                  }}
-                  title={compact ? item.label : undefined}
-                  className={`relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    compact ? 'justify-center' : ''
-                  } ${isActive ? 'text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'}`}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    isActive
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100'
+                  }`}
                 >
                   {isActive && (
-                    <motion.div
-                      layoutId={compact ? 'sidebarActivePillCompact' : 'sidebarActivePill'}
-                      transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                      className="absolute inset-0 rounded-lg bg-gradient-to-r from-indigo-600/90 to-violet-600/80 shadow-md shadow-indigo-950/50 border border-indigo-400/20"
+                    <motion.span
+                      layoutId="top-nav-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 rounded-full bg-white dark:bg-white/12 shadow-xs border border-slate-200/80 dark:border-white/15"
                     />
                   )}
-                  <Icon className={`w-4 h-4 relative z-10 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                  {!compact && <span className="relative z-10 truncate">{item.label}</span>}
-                  {item.badge && hasActiveReport && !isActive && (
-                    <span className="relative z-10 ml-auto w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
-                  )}
+                  <span className="relative z-10 flex items-center gap-1.5">
+                    {item.icon}
+                    <span>{item.label}</span>
+                    {item.id === 'catalog' && apisCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-indigo-50 dark:bg-amber-500/15 text-indigo-700 dark:text-amber-300 text-[10px] font-mono tabular-nums">
+                        {apisCount}
+                      </span>
+                    )}
+                    {item.id === 'report' && hasReport && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                    )}
+                  </span>
                 </button>
               );
             })}
-          </div>
-        ))}
-      </div>
+          </nav>
 
-      {/* Bottom Workspace Card */}
-      <div className="p-3 border-t border-slate-800/80 space-y-2.5">
-        {!compact && activeProjectName && (
-          <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                Active Repo
-              </span>
-              <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]" />
-            </div>
-            <div className="text-xs font-semibold text-white truncate">{activeProjectName}</div>
-            {architectureType && (
-              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-400/20 text-[10px] font-mono text-indigo-300">
-                <Layers className="w-2.5 h-2.5" />
-                {architectureType}
-              </div>
-            )}
-          </div>
-        )}
-
-        {onOpenGitHubModal && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenGitHubModal();
-              setMobileOpen(false);
-            }}
-            title={compact ? 'Connect GitHub' : undefined}
-            className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-xs font-medium transition-colors cursor-pointer ${
-              compact ? 'justify-center px-2' : ''
-            }`}
-          >
-            <Github className="w-4 h-4 text-indigo-400 shrink-0" />
-            {!compact && <span>Connect GitHub</span>}
-          </button>
-        )}
-      </div>
-    </div>
-  );
-
-  return (
-    <>
-      {/* Desktop Persistent Sidebar */}
-      <aside
-        className={`hidden lg:block shrink-0 transition-all duration-200 ${
-          isCollapsed ? 'w-16' : 'w-64'
-        }`}
-      >
-        <div className="sticky top-0 h-screen">{renderSidebarBody(isCollapsed)}</div>
-      </aside>
-
-      {/* Mobile / Tablet Slide-over Drawer */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setMobileOpen(false)}
-              className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
-            />
-            <motion.div
-              initial={{ x: -280 }}
-              animate={{ x: 0 }}
-              exit={{ x: -280 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="relative w-64 max-w-[80vw] h-full z-10 shadow-2xl"
+          {/* Right: Search ⌘K + GitHub + Primary CTA + Theme Toggle */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setPaletteOpen(true);
+              }}
+              className="hidden sm:inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-100/80 dark:bg-white/5 hover:bg-slate-200/70 dark:hover:bg-white/10 border border-slate-200/80 dark:border-white/10 text-xs text-slate-500 dark:text-zinc-400 transition-colors cursor-pointer"
             >
-              <button
-                type="button"
-                onClick={() => setMobileOpen(false)}
-                aria-label="Close navigation"
-                className="absolute top-3.5 right-3 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 z-20 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              {renderSidebarBody(false)}
-            </motion.div>
+              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500" />
+              <span>Search</span>
+              <kbd className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10 text-[10px] font-mono font-semibold text-slate-500 dark:text-zinc-400">
+                <Command className="w-2.5 h-2.5" />K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenGitHub}
+              title="Connect GitHub Repository"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-white/5 hover:bg-slate-50 dark:hover:bg-white/10 border border-slate-200/90 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-zinc-200 transition-colors shadow-2xs cursor-pointer"
+            >
+              <Github className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">GitHub</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab(hasProject ? 'analyzer' : 'scanner')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-semibold transition-all shadow-sm cursor-pointer"
+            >
+              <span>{hasProject ? 'Analyze' : 'Scan Repo'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white/90 dark:bg-white/5 text-slate-600 dark:text-amber-300 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileOpen((prev) => !prev)}
+              aria-label="Toggle navigation menu"
+              className="md:hidden p-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-white/10 cursor-pointer"
+            >
+              {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
           </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        <AnimatePresence>
+          {mobileOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              className="md:hidden border-t border-slate-200/80 dark:border-white/10 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-xl px-4 py-3 space-y-1.5 overflow-hidden"
+            >
+              {NAV_ITEMS.map((item) => {
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileOpen(false);
+                    }}
+                    className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 dark:bg-amber-500/15 text-indigo-700 dark:text-amber-300 border border-indigo-200/70 dark:border-amber-400/25'
+                        : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      {item.icon}
+                      {item.label}
+                    </span>
+                    {item.id === 'catalog' && apisCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-amber-500/20 text-indigo-700 dark:text-amber-300 text-[10px] font-mono tabular-nums">
+                        {apisCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <div className="pt-2 border-t border-slate-100 dark:border-white/10 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    onOpenGitHub();
+                  }}
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-zinc-200 flex items-center justify-center gap-1.5"
+                >
+                  <Github className="w-3.5 h-3.5" />
+                  Connect GitHub
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </header>
+
+      {/* Command Palette (⌘K) */}
+      <AnimatePresence>
+        {paletteOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setPaletteOpen(false)}
+            className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/70 backdrop-blur-xs flex items-start justify-center pt-[14vh] px-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: -8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: -8 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/15 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-100 dark:border-white/10">
+                <Search className="w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Jump to view, saved repository, or API endpoint..."
+                  className="w-full text-sm bg-transparent text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(false)}
+                  className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-white/15"
+                >
+                  ESC
+                </button>
+              </div>
+
+              <div className="max-h-[380px] overflow-y-auto p-2.5 space-y-4">
+                {/* Views */}
+                <div>
+                  <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                    Navigation
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mt-1">
+                    {NAV_ITEMS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setPaletteOpen(false);
+                        }}
+                        className="px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-amber-500/15 hover:text-indigo-700 dark:hover:text-amber-300 flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Saved Projects */}
+                {filteredProjects.length > 0 && (
+                  <div>
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                      Saved Repositories
+                    </div>
+                    <div className="space-y-1 mt-1">
+                      {filteredProjects.map((proj) => (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectSavedProject(proj.id);
+                            setPaletteOpen(false);
+                          }}
+                          className="w-full px-3 py-2 rounded-xl text-left hover:bg-slate-50 dark:hover:bg-white/5 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <FolderGit2 className="w-3.5 h-3.5 text-indigo-500 dark:text-amber-400 shrink-0" />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 truncate">
+                              {proj.name}
+                            </span>
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400 dark:text-zinc-500 shrink-0 tabular-nums">
+                            {proj.apisCount ?? 0} APIs
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Discovered APIs */}
+                {filteredApis.length > 0 && (
+                  <div>
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                      Analyze Endpoint
+                    </div>
+                    <div className="space-y-1 mt-1">
+                      {filteredApis.map((api) => (
+                        <button
+                          key={api.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectApiForAnalysis(api.id);
+                            setPaletteOpen(false);
+                          }}
+                          className="w-full px-3 py-2 rounded-xl text-left hover:bg-indigo-50/70 dark:hover:bg-amber-500/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-[10px] font-mono font-bold text-slate-700 dark:text-zinc-200 shrink-0">
+                              {api.method}
+                            </span>
+                            <span className="text-xs font-mono text-slate-800 dark:text-zinc-200 truncate">
+                              {api.endpoint}
+                            </span>
+                          </span>
+                          <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
     </>
-  );
-}
-
-export function TopCommandBar({
-  activeTab,
-  activeProjectName,
-  architectureType,
-  onOpenMobileMenu,
-  onOpenGitHubModal,
-  onLoadSample,
-  isLoading
-}: {
-  activeTab: TabType;
-  activeProjectName?: string;
-  architectureType?: string;
-  onOpenMobileMenu: () => void;
-  onOpenGitHubModal?: () => void;
-  onLoadSample?: () => void;
-  isLoading?: boolean;
-}) {
-  const meta = TAB_TITLES[activeTab];
-
-  return (
-    <header className="sticky top-0 z-30 h-15 border-b border-slate-200/80 bg-white/75 backdrop-blur-xl px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
-      <div className="flex items-center gap-3 min-w-0">
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          aria-label="Open navigation menu"
-          className="lg:hidden p-2 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
-        >
-          <Menu className="w-4 h-4" />
-        </button>
-
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
-              {meta.title}
-            </h2>
-            {architectureType && (
-              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/80 shrink-0">
-                {architectureType}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-500 hidden sm:block truncate">{meta.subtitle}</p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2 shrink-0">
-        {activeProjectName && (
-          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100/80 border border-slate-200/80 text-xs font-mono text-slate-700">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            <span className="max-w-[140px] truncate">{activeProjectName}</span>
-          </div>
-        )}
-
-        {onLoadSample && (
-          <button
-            type="button"
-            onClick={onLoadSample}
-            disabled={isLoading}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span>{isLoading ? 'Scanning...' : 'Sample Repo'}</span>
-          </button>
-        )}
-
-        {onOpenGitHubModal && (
-          <button
-            type="button"
-            onClick={onOpenGitHubModal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-medium shadow-xs shadow-indigo-500/20 transition-all cursor-pointer"
-          >
-            <Github className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">GitHub</span>
-          </button>
-        )}
-      </div>
-    </header>
   );
 }

@@ -1,545 +1,487 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  GitCommit,
-  Play,
-  AlertCircle,
+  Zap,
+  AlertTriangle,
+  ArrowRight,
+  Braces,
   Sparkles,
-  CheckCircle,
-  FolderTree,
-  ArrowRight
+  Trash2,
+  Edit3,
+  RefreshCw,
+  Ban,
+  ChevronRight,
+  Loader2,
+  CheckCircle2,
+  FileCode2
 } from 'lucide-react';
-import { SurfaceCard } from './MotionPrimitives';
+import { SurfaceCard, EmptyState } from './MotionPrimitives';
+import type {
+  ApiEndpointRecord,
+  ImpactAnalyzePayload,
+  ImpactChangeType
+} from '../types/analyzer';
 
 interface ChangeAnalyzerViewProps {
   projectId: string;
-  apis: any[];
-  onAnalyze: (payload: {
-    projectId: string;
-    apiId: string;
-    changeType:
-      | 'FIELD_RENAMED'
-      | 'FIELD_REMOVED'
-      | 'ENDPOINT_REMOVED'
-      | 'FIELD_TYPE_CHANGED';
-    targetField?: string;
-    newField?: string;
-    newType?: string;
-  }) => void;
-  isLoading: boolean;
-  error?: string | null;
+  apis: ApiEndpointRecord[];
   initialSelectedApiId?: string;
+  isCustomProject?: boolean;
+  onAnalyze: (payload: ImpactAnalyzePayload) => void;
+  isLoading: boolean;
+  error: string | null;
 }
 
-export interface FieldTreeNode {
+interface ChangeTypeOption {
+  id: ImpactChangeType;
+  label: string;
+  shortDesc: string;
+  icon: React.ReactNode;
+  accent: string;
+}
+
+const CHANGE_TYPES: ChangeTypeOption[] = [
+  {
+    id: 'FIELD_REMOVED',
+    label: 'Remove Field',
+    shortDesc: 'Delete a property from the response payload',
+    icon: <Trash2 className="w-4 h-4" />,
+    accent: 'text-rose-600 bg-rose-50 border-rose-200'
+  },
+  {
+    id: 'FIELD_RENAMED',
+    label: 'Rename Field',
+    shortDesc: 'Change a response property key name',
+    icon: <Edit3 className="w-4 h-4" />,
+    accent: 'text-amber-600 bg-amber-50 border-amber-200'
+  },
+  {
+    id: 'FIELD_TYPE_CHANGED',
+    label: 'Change Field Type',
+    shortDesc: 'Alter the data type or structure of a field',
+    icon: <RefreshCw className="w-4 h-4" />,
+    accent: 'text-indigo-600 bg-indigo-50 border-indigo-200'
+  },
+  {
+    id: 'ENDPOINT_REMOVED',
+    label: 'Remove Endpoint',
+    shortDesc: 'Deprecate or delete the entire API route',
+    icon: <Ban className="w-4 h-4" />,
+    accent: 'text-red-700 bg-red-50 border-red-200'
+  }
+];
+
+interface FieldTreeNode {
   name: string;
   fullPath: string;
-  isObject: boolean;
   depth: number;
-  isLastChild: boolean;
-  children: FieldTreeNode[];
 }
 
-export function buildFieldTree(fields: string[]): FieldTreeNode[] {
-  if (!fields || fields.length === 0) return [];
+function buildFieldTreeNodes(fields: string[]): FieldTreeNode[] {
+  const seen = new Set<string>();
+  const nodes: FieldTreeNode[] = [];
 
-  const sortedFields = [...fields].sort((a, b) => a.localeCompare(b));
-  const rootNodes: FieldTreeNode[] = [];
-  const nodeMap = new Map<string, FieldTreeNode>();
-
-  for (const pathStr of sortedFields) {
-    const parts = pathStr.split('.');
-    let currentPath = '';
-
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      const parentPath = currentPath;
-      currentPath = currentPath ? `${currentPath}.${part}` : part;
-
-      if (!nodeMap.has(currentPath)) {
-        const isObj = sortedFields.some((f) => f.startsWith(`${currentPath}.`));
-
-        const newNode: FieldTreeNode = {
-          name: part,
-          fullPath: currentPath,
-          isObject: isObj,
-          depth: i,
-          isLastChild: false,
-          children: []
-        };
-
-        nodeMap.set(currentPath, newNode);
-
-        if (i === 0) {
-          rootNodes.push(newNode);
-        } else if (nodeMap.has(parentPath)) {
-          nodeMap.get(parentPath)!.children.push(newNode);
-        }
-      }
-    }
-  }
-
-  function markConnectors(nodes: FieldTreeNode[]) {
-    nodes.forEach((node, idx) => {
-      node.isLastChild = idx === nodes.length - 1;
-      if (node.children.length > 0) {
-        markConnectors(node.children);
-      }
+  for (const raw of fields) {
+    const cleaned = raw.trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    const parts = cleaned.split('.');
+    nodes.push({
+      name: parts[parts.length - 1],
+      fullPath: cleaned,
+      depth: Math.max(0, parts.length - 1)
     });
   }
-
-  markConnectors(rootNodes);
-  return rootNodes;
+  return nodes;
 }
 
 export function ChangeAnalyzerView({
   projectId,
   apis,
+  initialSelectedApiId,
+  isCustomProject = false,
   onAnalyze,
   isLoading,
-  error,
-  initialSelectedApiId
+  error
 }: ChangeAnalyzerViewProps) {
-  const [selectedApiId, setSelectedApiId] = useState<string>('');
-  const [changeType, setChangeType] = useState<
-    | 'FIELD_RENAMED'
-    | 'FIELD_REMOVED'
-    | 'ENDPOINT_REMOVED'
-    | 'FIELD_TYPE_CHANGED'
-  >('FIELD_RENAMED');
-
+  const [manualApiId, setManualApiId] = useState<string>('');
+  const [changeType, setChangeType] = useState<ImpactChangeType>('FIELD_REMOVED');
   const [targetField, setTargetField] = useState<string>('');
   const [newField, setNewField] = useState<string>('');
-  const [newType, setNewType] = useState<string>('string');
+  const [newType, setNewType] = useState<string>('string | null');
 
-  const lastInitialApiIdRef = useRef<string | undefined>(undefined);
-
-  const suggestNewField = (field: string) => {
-    if (!field) {
-      setNewField('');
-      return;
+  const effectiveApiId = useMemo(() => {
+    if (manualApiId && apis.some((a) => a.id === manualApiId)) {
+      return manualApiId;
     }
-
-    if (field.includes('.')) {
-      const parts = field.split('.');
-      const last = parts.pop();
-      const parent = parts.join('.');
-
-      if (last === 'email') {
-        setNewField(`${parent}.emailAddress`);
-      } else if (last === 'name') {
-        setNewField(`${parent}.fullName`);
-      } else if (last === 'status') {
-        setNewField(`${parent}.state`);
-      } else {
-        setNewField(`${parent}.${last}Renamed`);
-      }
-    } else {
-      if (field === 'email') {
-        setNewField('emailAddress');
-      } else if (field === 'name') {
-        setNewField('fullName');
-      } else if (field === 'status') {
-        setNewField('state');
-      } else {
-        setNewField(`${field}Renamed`);
-      }
+    if (initialSelectedApiId && apis.some((a) => a.id === initialSelectedApiId)) {
+      return initialSelectedApiId;
     }
-  };
+    return apis[0]?.id ?? '';
+  }, [manualApiId, initialSelectedApiId, apis]);
 
-  useEffect(() => {
-    if (apis.length === 0) {
-      setSelectedApiId('');
-      setTargetField('');
-      setNewField('');
-      return;
-    }
+  const selectedApi = useMemo(
+    () => apis.find((a) => a.id === effectiveApiId) ?? null,
+    [apis, effectiveApiId]
+  );
 
-    const initialSelectionChanged = initialSelectedApiId !== lastInitialApiIdRef.current;
-
-    if (initialSelectionChanged) {
-      lastInitialApiIdRef.current = initialSelectedApiId;
-
-      if (initialSelectedApiId) {
-        const initialApi = apis.find((api) => api.id === initialSelectedApiId);
-        if (initialApi) {
-          setSelectedApiId(initialApi.id);
-          const firstField = initialApi.responseFields?.[0] ?? '';
-          setTargetField(firstField);
-          suggestNewField(firstField);
-          return;
-        }
-      }
-    }
-
-    const currentApi = selectedApiId ? apis.find((api) => api.id === selectedApiId) : null;
-    if (currentApi) return;
-
-    const fallbackApi = apis[0];
-    if (fallbackApi) {
-      setSelectedApiId(fallbackApi.id);
-      const firstField = fallbackApi.responseFields?.[0] ?? '';
-      setTargetField(firstField);
-      suggestNewField(firstField);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apis, initialSelectedApiId]);
-
-  const selectedApi = useMemo(() => {
-    return apis.find((api) => api.id === selectedApiId) || null;
-  }, [apis, selectedApiId]);
-
-  const responseFields: string[] = useMemo(
-    () => selectedApi?.responseFields ?? [],
+  const fieldNodes = useMemo(
+    () => buildFieldTreeNodes(selectedApi?.responseFields ?? []),
     [selectedApi]
   );
 
-  const fieldTree: FieldTreeNode[] = useMemo(
-    () => buildFieldTree(responseFields),
-    [responseFields]
-  );
+  const activeTargetField = useMemo(() => {
+    if (changeType === 'ENDPOINT_REMOVED') return '';
+    if (targetField) return targetField;
+    return fieldNodes[0]?.fullPath ?? '';
+  }, [changeType, targetField, fieldNodes]);
 
-  const hasFields = responseFields.length > 0;
+  const canSubmit = useMemo(() => {
+    if (!projectId || !effectiveApiId || isLoading) return false;
+    if (changeType === 'ENDPOINT_REMOVED') return true;
+    if (!activeTargetField.trim()) return false;
+    if (changeType === 'FIELD_RENAMED' && !newField.trim()) return false;
+    if (changeType === 'FIELD_TYPE_CHANGED' && !newType.trim()) return false;
+    return true;
+  }, [projectId, effectiveApiId, isLoading, changeType, activeTargetField, newField, newType]);
 
-  const handleSelectApi = (newId: string) => {
-    const api = apis.find((a) => a.id === newId);
-    if (!api) {
-      setSelectedApiId('');
-      setTargetField('');
-      setNewField('');
-      return;
-    }
-
-    setSelectedApiId(api.id);
-    const firstField = api.responseFields?.[0] ?? '';
+  const handleApiChange = (nextApiId: string) => {
+    setManualApiId(nextApiId);
+    const nextApi = apis.find((a) => a.id === nextApiId);
+    const firstField = nextApi?.responseFields?.[0] ?? '';
     setTargetField(firstField);
-    suggestNewField(firstField);
+    if (firstField && changeType === 'FIELD_RENAMED') {
+      setNewField(`${firstField}_v2`);
+    }
   };
 
-  const handleSelectTargetField = (fieldPath: string) => {
+  const handleSelectField = (fieldPath: string) => {
     setTargetField(fieldPath);
-    suggestNewField(fieldPath);
+    if (changeType === 'FIELD_RENAMED' && !newField) {
+      const leaf = fieldPath.split('.').pop() ?? fieldPath;
+      setNewField(`${leaf}_updated`);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedApiId) return;
+    if (!canSubmit) return;
 
+    const payload: ImpactAnalyzePayload = {
+      projectId,
+      apiId: effectiveApiId,
+      changeType
+    };
+
+    if (changeType !== 'ENDPOINT_REMOVED') {
+      payload.targetField = activeTargetField.trim();
+    }
+    if (changeType === 'FIELD_RENAMED') {
+      payload.newField = newField.trim();
+    }
+    if (changeType === 'FIELD_TYPE_CHANGED') {
+      payload.newType = newType.trim();
+    }
+
+    onAnalyze(payload);
+  };
+
+  const handleRunPresetScenario = () => {
+    if (apis.length === 0) return;
+    const candidate =
+      apis.find((a) => (a.responseFields?.length ?? 0) > 0) ?? apis[0];
+    const field = candidate.responseFields?.[0] ?? '';
+    setManualApiId(candidate.id);
+    setChangeType(field ? 'FIELD_REMOVED' : 'ENDPOINT_REMOVED');
+    setTargetField(field);
     onAnalyze({
       projectId,
-      apiId: selectedApiId,
-      changeType,
-      targetField: changeType !== 'ENDPOINT_REMOVED' ? targetField : undefined,
-      newField: changeType === 'FIELD_RENAMED' ? newField : undefined,
-      newType: changeType === 'FIELD_TYPE_CHANGED' ? newType : undefined
+      apiId: candidate.id,
+      changeType: field ? 'FIELD_REMOVED' : 'ENDPOINT_REMOVED',
+      ...(field ? { targetField: field } : {})
     });
-  };
-
-  const handlePresetExample = () => {
-    const userApi =
-      apis.find((a) => a.endpoint.includes('/user') || a.endpoint.includes('/users')) ||
-      apis.find((a) => (a.responseFields?.length ?? 0) > 0) ||
-      (apis.length > 0 ? apis[0] : null);
-
-    if (userApi) {
-      setSelectedApiId(userApi.id);
-      setChangeType('FIELD_RENAMED');
-
-      const target =
-        userApi.responseFields?.find((x: string) => x.includes('email')) ||
-        userApi.responseFields?.find((x: string) => x.includes('name')) ||
-        userApi.responseFields?.[0] ||
-        'user.email';
-
-      setTargetField(target);
-      suggestNewField(target);
-    }
-  };
-
-  const renderTreeNode = (node: FieldTreeNode) => {
-    const isSelected = targetField === node.fullPath;
-
-    return (
-      <div key={node.fullPath} className="space-y-1">
-        <button
-          type="button"
-          onClick={() => handleSelectTargetField(node.fullPath)}
-          className={`w-full text-left group flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-all cursor-pointer ${
-            isSelected
-              ? 'bg-gradient-to-r from-indigo-600 to-violet-600 border-transparent text-white font-semibold shadow-xs'
-              : 'bg-white border-slate-200/90 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40'
-          }`}
-          style={{
-            marginLeft: `${Math.min(node.depth * 14, 56)}px`,
-            width: `calc(100% - ${Math.min(node.depth * 14, 56)}px)`
-          }}
-        >
-          {node.depth > 0 && (
-            <span className={`font-mono shrink-0 select-none ${isSelected ? 'text-indigo-200' : 'text-slate-400'}`}>
-              {node.isLastChild ? '└──' : '├──'}
-            </span>
-          )}
-
-          {node.isObject ? (
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${isSelected ? 'bg-amber-300' : 'bg-amber-500'}`}
-              title="Nested Object Node"
-            />
-          ) : (
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${isSelected ? 'bg-cyan-300' : 'bg-emerald-500'}`}
-              title="Field Leaf"
-            />
-          )}
-
-          <span className="truncate">{node.name}</span>
-
-          {node.depth > 0 && (
-            <span
-              className={`hidden sm:inline text-[10px] ml-auto truncate ${
-                isSelected ? 'text-indigo-100' : 'text-slate-400'
-              }`}
-            >
-              {node.fullPath}
-            </span>
-          )}
-
-          {isSelected && <CheckCircle className="w-3.5 h-3.5 text-white ml-auto sm:ml-2 shrink-0" />}
-        </button>
-
-        {node.children.length > 0 && (
-          <div className="space-y-1">
-            {node.children.map((child) => renderTreeNode(child))}
-          </div>
-        )}
-      </div>
-    );
   };
 
   if (apis.length === 0) {
     return (
-      <SurfaceCard className="p-12 flex flex-col items-center justify-center text-center space-y-3">
-        <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center">
-          <GitCommit className="w-6 h-6 text-indigo-600" />
-        </div>
-        <h2 className="text-slate-900 text-base font-semibold">No APIs Detected Yet</h2>
-        <p className="text-slate-500 text-xs max-w-sm">
-          Scan a local repository or connect a GitHub repository first to discover endpoints and response schemas.
-        </p>
-      </SurfaceCard>
+      <EmptyState
+        icon={<Zap className="w-6 h-6" />}
+        title="No Endpoints Available for Analysis"
+        description="Scan a project repository or load the sample workspace first so ImpactLens can map your API contracts."
+      />
     );
   }
 
   return (
-    <div className="space-y-5">
-      {/* Quick Preset Strip */}
-      <div className="rounded-2xl bg-gradient-to-r from-indigo-600/10 via-violet-600/10 to-cyan-500/10 border border-indigo-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-            <Sparkles className="w-4 h-4" />
-          </div>
-          <p className="text-xs text-slate-700">
-            <span className="font-semibold text-slate-900">Quick Preset:</span> Load a sample field rename (e.g.{' '}
-            <code className="bg-white px-1.5 py-0.5 rounded border border-indigo-200 text-indigo-700 font-mono">
-              user.email → user.emailAddress
-            </code>
-            ) on a detected endpoint.
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+            API Contract Change Analyzer
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+            Select an endpoint and propose a schema or lifecycle change to trace field-level downstream consumers across the codebase.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handlePresetExample}
-          className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium transition-colors shrink-0 cursor-pointer self-start sm:self-auto shadow-xs"
-        >
-          Load Preset Example
-        </button>
+        {!isCustomProject && (
+          <button
+            type="button"
+            onClick={handleRunPresetScenario}
+            disabled={isLoading}
+            className="self-start sm:self-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-semibold shadow-sm shadow-indigo-500/20 hover:brightness-105 transition-all disabled:opacity-60 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Quick Demo Simulation
+          </button>
+        )}
       </div>
 
-      {/* 2-Column Workbench */}
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Endpoint & Field Tree Explorer */}
-        <SurfaceCard className="lg:col-span-6 p-5 sm:p-6 space-y-4">
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
-              1. Target API Endpoint ({apis.length} available)
-            </label>
-            <select
-              value={selectedApiId}
-              onChange={(e) => handleSelectApi(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-xs sm:text-sm focus:outline-none focus:bg-white focus:border-indigo-500 cursor-pointer"
-            >
-              {apis.map((api) => {
-                const serviceName = api.serviceId?.split(':').pop() || api.serviceId || 'service';
-                const fields: string[] = api.responseFields ?? [];
-                const summary =
-                  fields.length > 0
-                    ? `${fields.length} field${fields.length > 1 ? 's' : ''}`
-                    : 'no fields';
+      {error && (
+        <div className="p-4 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-800 text-sm flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">Impact Analysis Failed</p>
+            <p className="text-rose-700 mt-0.5">{error}</p>
+          </div>
+        </div>
+      )}
 
+      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Column: Endpoint & Change Configuration */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Step 1: Select Endpoint */}
+          <SurfaceCard className="p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-amber-400">
+                1. Target API Endpoint
+              </span>
+              <span className="text-xs text-slate-400 dark:text-zinc-500 tabular-nums">
+                {apis.length} discovered
+              </span>
+            </div>
+
+            <select
+              value={effectiveApiId}
+              onChange={(e) => handleApiChange(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50/90 dark:bg-zinc-950/80 border border-slate-200 dark:border-white/10 text-sm font-mono text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:focus:ring-amber-400/25 focus:border-indigo-400 dark:focus:border-amber-400/50 transition-all"
+            >
+              {apis.map((api) => (
+                <option key={api.id} value={api.id}>
+                  [{api.method.toUpperCase()}] {api.endpoint} — {api.filePath}
+                </option>
+              ))}
+            </select>
+
+            {selectedApi && (
+              <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-zinc-400">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileCode2 className="w-4 h-4 text-indigo-500 dark:text-amber-400 shrink-0" />
+                  <span className="font-mono truncate">{selectedApi.filePath}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {selectedApi.framework && (
+                    <span className="px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/10 font-medium text-slate-700 dark:text-zinc-300">
+                      {selectedApi.framework}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-amber-500/15 text-indigo-700 dark:text-amber-200 font-mono tabular-nums">
+                    Line {selectedApi.lineNumber}
+                  </span>
+                </div>
+              </div>
+            )}
+          </SurfaceCard>
+
+          {/* Step 2: Select Change Type */}
+          <SurfaceCard className="p-5 space-y-4">
+            <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-amber-400 block">
+              2. Proposed Contract Change
+            </span>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {CHANGE_TYPES.map((opt) => {
+                const active = changeType === opt.id;
                 return (
-                  <option key={api.id} value={api.id}>
-                    [{api.method}] {api.endpoint} — {serviceName} ({summary})
-                  </option>
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setChangeType(opt.id)}
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      active
+                        ? 'bg-indigo-50/70 dark:bg-amber-500/10 border-indigo-400 dark:border-amber-400/50 ring-2 ring-indigo-500/15 dark:ring-amber-400/20 shadow-xs'
+                        : 'bg-white/80 dark:bg-white/[0.03] border-slate-200/80 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20 hover:bg-slate-50/70 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`p-1.5 rounded-lg border ${opt.accent}`}>
+                          {opt.icon}
+                        </span>
+                        <span className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                          {opt.label}
+                        </span>
+                      </div>
+                      {active && (
+                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-amber-400 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-2 leading-relaxed">
+                      {opt.shortDesc}
+                    </p>
+                  </button>
                 );
               })}
-            </select>
-          </div>
-
-          {selectedApi && (
-            <div className="p-4 rounded-xl bg-slate-50/90 border border-slate-200 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                  <FolderTree className="w-3.5 h-3.5 text-indigo-600" />
-                  Response Field Tree ({responseFields.length})
-                </span>
-                {targetField && (
-                  <span className="text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
-                    {targetField}
-                  </span>
-                )}
-              </div>
-
-              {hasFields ? (
-                <div className="p-2.5 rounded-xl bg-slate-100/70 border border-slate-200/80 space-y-1 max-h-80 overflow-y-auto">
-                  {fieldTree.map((node) => renderTreeNode(node))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500 font-mono italic p-1">
-                  No response fields auto-detected. Enter a field path manually on the right.
-                </p>
-              )}
             </div>
-          )}
-        </SurfaceCard>
+          </SurfaceCard>
 
-        {/* Right: Change Proposal Workbench */}
-        <SurfaceCard className="lg:col-span-6 p-5 sm:p-6 space-y-5">
-          <div className="space-y-2.5">
-            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
-              2. Proposed Change Type
-            </label>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              {[
-                { id: 'FIELD_RENAMED', label: 'Field Renamed' },
-                { id: 'FIELD_REMOVED', label: 'Field Removed' },
-                { id: 'ENDPOINT_REMOVED', label: 'Endpoint Removed' },
-                { id: 'FIELD_TYPE_CHANGED', label: 'Type Changed' }
-              ].map((type) => (
-                <button
-                  key={type.id}
-                  type="button"
-                  onClick={() => setChangeType(type.id as any)}
-                  className={`p-3 rounded-xl text-xs font-medium border transition-all text-center cursor-pointer ${
-                    changeType === type.id
-                      ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-transparent shadow-sm'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-indigo-300'
-                  }`}
-                >
-                  {type.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
+          {/* Step 3: Change Parameters */}
           {changeType !== 'ENDPOINT_REMOVED' && (
-            <div className="space-y-4">
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                3. Field Proposal Details
-              </label>
+            <SurfaceCard className="p-5 space-y-4">
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-amber-400 block">
+                3. Field Parameters
+              </span>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-600">
-                  Target Response Field / Path
-                </label>
-                <input
-                  type="text"
-                  value={targetField}
-                  onChange={(e) => setTargetField(e.target.value)}
-                  placeholder="e.g. user.email or status"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-sm focus:outline-none focus:bg-white focus:border-indigo-500 placeholder:text-slate-400"
-                />
-              </div>
-
-              {changeType === 'FIELD_RENAMED' && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-600">
-                    New Field Name / Path
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1.5">
+                    Target Response Field
                   </label>
                   <input
                     type="text"
-                    value={newField}
-                    onChange={(e) => setNewField(e.target.value)}
-                    placeholder="e.g. user.emailAddress"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-sm focus:outline-none focus:bg-white focus:border-indigo-500 placeholder:text-slate-400"
+                    value={activeTargetField}
+                    onChange={(e) => setTargetField(e.target.value)}
+                    placeholder="e.g. email or user.profileImage"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-white/10 text-sm font-mono text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:focus:ring-amber-400/25 focus:border-indigo-400 dark:focus:border-amber-400/50"
                   />
                 </div>
-              )}
 
-              {changeType === 'FIELD_TYPE_CHANGED' && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-600">
-                    New Field Type
-                  </label>
-                  <input
-                    type="text"
-                    value={newType}
-                    onChange={(e) => setNewType(e.target.value)}
-                    placeholder="e.g. number or string"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-sm focus:outline-none focus:bg-white focus:border-indigo-500 placeholder:text-slate-400"
-                  />
-                </div>
-              )}
-            </div>
-          )}
+                {changeType === 'FIELD_RENAMED' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1.5">
+                      New Field Name
+                    </label>
+                    <input
+                      type="text"
+                      value={newField}
+                      onChange={(e) => setNewField(e.target.value)}
+                      placeholder="e.g. primaryEmail"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-white/10 text-sm font-mono text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:focus:ring-amber-400/25 focus:border-indigo-400 dark:focus:border-amber-400/50"
+                    />
+                  </div>
+                )}
 
-          {/* Live Simulation Preview */}
-          {selectedApi && (
-            <div className="p-3.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-xs space-y-1 border border-slate-800">
-              <div className="text-[10px] uppercase tracking-wider text-indigo-300">Simulation Preview</div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-emerald-400">{selectedApi.method}</span>
-                <span className="text-white">{selectedApi.endpoint}</span>
-                <ArrowRight className="w-3 h-3 text-slate-500" />
-                <span className="text-amber-300">{changeType}</span>
-                {changeType !== 'ENDPOINT_REMOVED' && targetField && (
-                  <span className="text-cyan-300">({targetField})</span>
+                {changeType === 'FIELD_TYPE_CHANGED' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1.5">
+                      New Field Type
+                    </label>
+                    <input
+                      type="text"
+                      value={newType}
+                      onChange={(e) => setNewType(e.target.value)}
+                      placeholder="e.g. number | null"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-white/10 text-sm font-mono text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:focus:ring-amber-400/25 focus:border-indigo-400 dark:focus:border-amber-400/50"
+                    />
+                  </div>
                 )}
               </div>
-            </div>
+            </SurfaceCard>
           )}
 
-          {error && (
-            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
+          {/* Submit Action */}
           <button
             type="submit"
-            disabled={
-              isLoading ||
-              !selectedApiId ||
-              (changeType !== 'ENDPOINT_REMOVED' && !targetField.trim())
-            }
-            className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shadow-indigo-500/20"
+            disabled={!canSubmit}
+            className="w-full py-3.5 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 font-semibold text-sm shadow-lg active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
           >
             {isLoading ? (
               <>
-                <span className="w-4 h-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                Traversing Graph &amp; Calculating Impact...
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Tracing AST &amp; Dataflow Consumers...</span>
               </>
             ) : (
               <>
-                <Play className="w-4 h-4 fill-current" />
-                Run Impact Analysis
+                <Zap className="w-4 h-4" />
+                <span>Run Field-Level Impact Analysis</span>
+                <ArrowRight className="w-4 h-4" />
               </>
             )}
           </button>
-        </SurfaceCard>
+        </div>
+
+        {/* Right Column: Interactive Field Hierarchy Picker */}
+        <div className="lg:col-span-5">
+          <SurfaceCard className="p-5 h-full flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-white/10">
+              <div className="flex items-center gap-2">
+                <Braces className="w-4 h-4 text-indigo-600 dark:text-amber-400" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Response Field Hierarchy
+                </h3>
+              </div>
+              <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300 tabular-nums">
+                {fieldNodes.length} {fieldNodes.length === 1 ? 'field' : 'fields'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-3 mb-3">
+              {changeType === 'ENDPOINT_REMOVED'
+                ? 'Endpoint removal impacts every consumer referencing this route regardless of individual fields.'
+                : 'Click any inferred response field below to target it for impact tracing.'}
+            </p>
+
+            {fieldNodes.length > 0 ? (
+              <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
+                {fieldNodes.map((node) => {
+                  const isSelected =
+                    changeType !== 'ENDPOINT_REMOVED' &&
+                    activeTargetField === node.fullPath;
+                  return (
+                    <button
+                      key={node.fullPath}
+                      type="button"
+                      disabled={changeType === 'ENDPOINT_REMOVED'}
+                      onClick={() => handleSelectField(node.fullPath)}
+                      style={{ paddingLeft: `${12 + node.depth * 14}px` }}
+                      className={`w-full pr-3 py-2 rounded-xl text-left text-xs font-mono flex items-center justify-between gap-2 transition-all border ${
+                        isSelected
+                          ? 'bg-indigo-600 dark:bg-amber-400 text-white dark:text-zinc-950 border-indigo-600 dark:border-amber-400 shadow-xs'
+                          : 'bg-slate-50/80 dark:bg-white/[0.03] text-slate-700 dark:text-zinc-200 border-slate-200/70 dark:border-white/10 hover:bg-indigo-50/70 dark:hover:bg-amber-500/10 hover:border-indigo-200 dark:hover:border-amber-400/30 disabled:opacity-50'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isSelected ? 'text-indigo-200 dark:text-zinc-800' : 'text-slate-400 dark:text-zinc-500'
+                          }`}
+                        />
+                        <span className="truncate">{node.fullPath}</span>
+                      </span>
+                      {isSelected && (
+                        <span className="text-[10px] font-sans font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-white/20 dark:bg-black/15 text-white dark:text-zinc-950 shrink-0">
+                          Selected
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4 rounded-xl bg-slate-50/70 dark:bg-white/[0.02] border border-dashed border-slate-200 dark:border-white/10">
+                <Braces className="w-6 h-6 text-slate-400 dark:text-zinc-500 mb-2" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                  No Static Fields Inferred
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                  You can still type a field name manually in the parameter input or analyze full endpoint removal.
+                </p>
+              </div>
+            )}
+          </SurfaceCard>
+        </div>
       </form>
     </div>
   );

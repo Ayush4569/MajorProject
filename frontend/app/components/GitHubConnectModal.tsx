@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Github,
@@ -13,6 +13,7 @@ import {
   ArrowRight,
   ShieldCheck
 } from 'lucide-react';
+import type { GitHubUser, GitHubRepo, GitHubBranch } from '../types/analyzer';
 
 interface GitHubConnectModalProps {
   isOpen: boolean;
@@ -30,10 +31,10 @@ export function GitHubConnectModal({
   isLoading
 }: GitHubConnectModalProps) {
   const [token, setToken] = useState('');
-  const [user, setUser] = useState<any>(null);
-  const [repos, setRepos] = useState<any[]>([]);
-  const [selectedRepo, setSelectedRepo] = useState<any>(null);
-  const [branches, setBranches] = useState<any[]>([]);
+  const [user, setUser] = useState<GitHubUser | null>(null);
+  const [repos, setRepos] = useState<GitHubRepo[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<GitHubRepo | null>(null);
+  const [branches, setBranches] = useState<GitHubBranch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState<string>('main');
   const [isConnecting, setIsConnecting] = useState(false);
   const [isFetchingRepos, setIsFetchingRepos] = useState(false);
@@ -41,57 +42,65 @@ export function GitHubConnectModal({
   const [error, setError] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
 
+  const fetchRepos = useCallback(
+    async (authToken: string) => {
+      setIsFetchingRepos(true);
+      try {
+        const res = await fetch(`${apiBase}/github/repos`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        const data = (await res.json()) as { error?: string; repos?: GitHubRepo[] };
+        if (!res.ok) throw new Error(data.error || 'Failed to list repositories');
+        setRepos(data.repos || []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to list repositories');
+      } finally {
+        setIsFetchingRepos(false);
+      }
+    },
+    [apiBase]
+  );
+
+  const handleConnect = useCallback(
+    async (tokenToUse: string) => {
+      if (!tokenToUse.trim()) return;
+      setIsConnecting(true);
+      setError(null);
+
+      try {
+        const res = await fetch(`${apiBase}/github/connect`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: tokenToUse.trim() })
+        });
+
+        const data = (await res.json()) as { error?: string; user: GitHubUser };
+        if (!res.ok) throw new Error(data.error || 'Failed to connect to GitHub');
+
+        setUser(data.user);
+        localStorage.setItem('github_pat_token', tokenToUse.trim());
+        await fetchRepos(tokenToUse.trim());
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to connect to GitHub');
+        setUser(null);
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [apiBase, fetchRepos]
+  );
+
   useEffect(() => {
     const savedToken = localStorage.getItem('github_pat_token');
     if (savedToken) {
-      setToken(savedToken);
-      handleConnect(savedToken);
-    }
-  }, []);
-
-  const handleConnect = async (tokenToUse: string) => {
-    if (!tokenToUse.trim()) return;
-    setIsConnecting(true);
-    setError(null);
-
-    try {
-      const res = await fetch(`${apiBase}/github/connect`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: tokenToUse.trim() })
+      queueMicrotask(() => {
+        setToken(savedToken);
+        void handleConnect(savedToken);
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to connect to GitHub');
-
-      setUser(data.user);
-      localStorage.setItem('github_pat_token', tokenToUse.trim());
-      fetchRepos(tokenToUse.trim());
-    } catch (err: any) {
-      setError(err.message);
-      setUser(null);
-    } finally {
-      setIsConnecting(false);
     }
-  };
+  }, [handleConnect]);
 
-  const fetchRepos = async (authToken: string) => {
-    setIsFetchingRepos(true);
-    try {
-      const res = await fetch(`${apiBase}/github/repos`, {
-        headers: { 'Authorization': `Bearer ${authToken}` }
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to list repositories');
-      setRepos(data.repos || []);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setIsFetchingRepos(false);
-    }
-  };
-
-  const handleSelectRepo = async (repo: any) => {
+  const handleSelectRepo = async (repo: GitHubRepo) => {
     setSelectedRepo(repo);
     setSelectedBranch(repo.defaultBranch || 'main');
     setIsFetchingBranches(true);
@@ -101,14 +110,14 @@ export function GitHubConnectModal({
         `${apiBase}/github/branches?owner=${encodeURIComponent(repo.owner)}&repo=${encodeURIComponent(repo.name)}`,
         { headers: { 'Authorization': `Bearer ${token}` } }
       );
-      const data = await res.json();
+      const data = (await res.json()) as { branches?: GitHubBranch[] };
       if (res.ok && data.branches) {
         setBranches(data.branches);
       } else {
-        setBranches([{ name: repo.defaultBranch || 'main' }]);
+        setBranches([{ name: repo.defaultBranch || 'main', protected: false }]);
       }
     } catch {
-      setBranches([{ name: repo.defaultBranch || 'main' }]);
+      setBranches([{ name: repo.defaultBranch || 'main', protected: false }]);
     } finally {
       setIsFetchingBranches(false);
     }
@@ -173,7 +182,6 @@ export function GitHubConnectModal({
 
             {/* Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
-              {/* Token Input */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
                   GitHub Personal Access Token (PAT)
@@ -210,7 +218,6 @@ export function GitHubConnectModal({
                 </div>
               )}
 
-              {/* User Profile */}
               {user && (
                 <div className="p-3.5 rounded-xl bg-gradient-to-r from-slate-50 to-indigo-50/40 border border-slate-200 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -234,7 +241,6 @@ export function GitHubConnectModal({
                 </div>
               )}
 
-              {/* Repo Selector */}
               {user && (
                 <div className="space-y-2.5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -292,7 +298,6 @@ export function GitHubConnectModal({
                 </div>
               )}
 
-              {/* Branch Selector */}
               <AnimatePresence>
                 {selectedRepo && (
                   <motion.div

@@ -1,237 +1,326 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Server, Search, FileCode, Tag, GitCommit, Layers } from 'lucide-react';
-import { StaggerGrid, StaggerItem, SurfaceCard } from './MotionPrimitives';
+import React, { useMemo, useState } from 'react';
+import {
+  Search,
+  Server,
+  Globe,
+  FileCode2,
+  ArrowRight,
+  Layers,
+  Filter,
+  Sparkles,
+  Code2,
+  Braces
+} from 'lucide-react';
+import { StaggerGrid, StaggerItem, SurfaceCard, EmptyState } from './MotionPrimitives';
+import type { ServiceRecord, ApiEndpointRecord } from '../types/analyzer';
 
 interface ServiceCatalogViewProps {
-  services: any[];
-  apis: any[];
-  onProposeChange?: (apiId: string) => void;
+  services: ServiceRecord[];
+  apis: ApiEndpointRecord[];
+  onProposeChange: (apiId: string) => void;
 }
 
-export function ServiceCatalogView({ services, apis, onProposeChange }: ServiceCatalogViewProps) {
+const METHOD_STYLES: Record<string, string> = {
+  GET: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+  POST: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+  PUT: 'bg-amber-50 text-amber-700 border-amber-200/80',
+  PATCH: 'bg-orange-50 text-orange-700 border-orange-200/80',
+  DELETE: 'bg-rose-50 text-rose-700 border-rose-200/80'
+};
+
+export function ServiceCatalogView({
+  services,
+  apis,
+  onProposeChange
+}: ServiceCatalogViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedService, setSelectedService] = useState<string>('ALL');
+  const [selectedServiceId, setSelectedServiceId] = useState<string>('ALL');
+  const [selectedMethod, setSelectedMethod] = useState<string>('ALL');
 
-  const filteredAPIs = apis.filter((api) => {
-    const matchesSearch =
-      api.endpoint.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      api.method.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (api.responseFields &&
-        api.responseFields.some((f: string) => f.toLowerCase().includes(searchQuery.toLowerCase())));
-
-    const matchesService =
-      selectedService === 'ALL' || api.serviceId.endsWith(selectedService) || api.serviceId === selectedService;
-
-    return matchesSearch && matchesService;
-  });
-
-  const getMethodAccent = (method: string) => {
-    switch (method.toUpperCase()) {
-      case 'GET':
-        return {
-          badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-          bar: 'bg-emerald-500'
-        };
-      case 'POST':
-        return {
-          badge: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-          bar: 'bg-indigo-500'
-        };
-      case 'PUT':
-      case 'PATCH':
-        return {
-          badge: 'bg-amber-50 text-amber-700 border-amber-200',
-          bar: 'bg-amber-500'
-        };
-      case 'DELETE':
-        return {
-          badge: 'bg-rose-50 text-rose-700 border-rose-200',
-          bar: 'bg-rose-500'
-        };
-      default:
-        return {
-          badge: 'bg-slate-100 text-slate-700 border-slate-200',
-          bar: 'bg-slate-400'
-        };
+  const serviceMap = useMemo(() => {
+    const map = new Map<string, ServiceRecord>();
+    for (const svc of services) {
+      map.set(svc.id, svc);
     }
-  };
+    return map;
+  }, [services]);
+
+  const availableMethods = useMemo(() => {
+    const set = new Set<string>();
+    for (const api of apis) {
+      if (api.method) set.add(api.method.toUpperCase());
+    }
+    return Array.from(set).sort();
+  }, [apis]);
+
+  const filteredApis = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return apis.filter((api) => {
+      if (selectedServiceId !== 'ALL' && api.serviceId !== selectedServiceId) {
+        return false;
+      }
+      if (selectedMethod !== 'ALL' && api.method.toUpperCase() !== selectedMethod) {
+        return false;
+      }
+      if (!q) return true;
+
+      const svcName = serviceMap.get(api.serviceId)?.name.toLowerCase() ?? '';
+      const fieldsMatch = (api.responseFields ?? []).some((f) =>
+        f.toLowerCase().includes(q)
+      );
+      return (
+        api.endpoint.toLowerCase().includes(q) ||
+        api.method.toLowerCase().includes(q) ||
+        api.filePath.toLowerCase().includes(q) ||
+        svcName.includes(q) ||
+        fieldsMatch
+      );
+    });
+  }, [apis, searchQuery, selectedServiceId, selectedMethod, serviceMap]);
+
+  if (services.length === 0 && apis.length === 0) {
+    return (
+      <EmptyState
+        icon={<Layers className="w-6 h-6" />}
+        title="No Services or APIs Discovered Yet"
+        description="Scan a repository or load the sample project to inspect discovered services, endpoints, and inferred response contracts."
+      />
+    );
+  }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left Column: Services Filter Panel */}
-      <SurfaceCard className="lg:col-span-4 p-5 space-y-4 lg:sticky lg:top-20">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h1 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Layers className="w-4 h-4 text-indigo-600" />
-            Services &amp; Modules
-          </h1>
-          <span className="text-xs font-mono text-slate-500">{services.length} total</span>
+    <div className="space-y-6">
+      {/* Header & Summary Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Service &amp; API Contract Catalog
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+            Inspect discovered services, route handlers, and AST-inferred response schemas before simulating a breaking change.
+          </p>
         </div>
 
-        <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-0.5">
+        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+          <div className="px-3 py-1.5 rounded-xl bg-white/90 dark:bg-zinc-900/80 border border-slate-200/80 dark:border-white/10 shadow-xs text-xs font-medium text-slate-600 dark:text-zinc-300 flex items-center gap-1.5 tabular-nums">
+            <Server className="w-3.5 h-3.5 text-indigo-600 dark:text-amber-400" />
+            <span>{services.length}</span>
+            <span className="text-slate-400 dark:text-zinc-500">Services</span>
+          </div>
+          <div className="px-3 py-1.5 rounded-xl bg-white/90 dark:bg-zinc-900/80 border border-slate-200/80 dark:border-white/10 shadow-xs text-xs font-medium text-slate-600 dark:text-zinc-300 flex items-center gap-1.5 tabular-nums">
+            <Globe className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+            <span>{apis.length}</span>
+            <span className="text-slate-400 dark:text-zinc-500">Endpoints</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Service Overview Pills */}
+      {services.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setSelectedService('ALL')}
-            className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
-              selectedService === 'ALL'
-                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-transparent shadow-sm'
-                : 'bg-slate-50/80 border-slate-200/80 text-slate-700 hover:bg-slate-100/70'
+            onClick={() => setSelectedServiceId('ALL')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all border ${
+              selectedServiceId === 'ALL'
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm shadow-indigo-500/20'
+                : 'bg-white/85 text-slate-600 border-slate-200/80 hover:border-indigo-300 hover:text-indigo-700'
             }`}
           >
-            <span className="text-xs font-semibold">All Services</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-mono ${
-                selectedService === 'ALL'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200'
-              }`}
-            >
-              {apis.length} APIs
-            </span>
+            All Services ({apis.length})
           </button>
-
-          {services.map((service) => {
-            const serviceApis = apis.filter(
-              (a) => a.serviceId.endsWith(service.name) || a.serviceId === service.id
-            );
-            const isSelected = selectedService === service.name;
+          {services.map((svc) => {
+            const count = apis.filter((a) => a.serviceId === svc.id).length;
+            const active = selectedServiceId === svc.id;
             return (
               <button
-                key={service.id}
+                key={svc.id}
                 type="button"
-                onClick={() => setSelectedService(isSelected ? 'ALL' : service.name)}
-                className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
-                  isSelected
-                    ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-transparent shadow-sm'
-                    : 'bg-white border-slate-200 hover:border-indigo-200 hover:bg-indigo-50/30 text-slate-800'
+                onClick={() => setSelectedServiceId(svc.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all border flex items-center gap-1.5 tabular-nums ${
+                  active
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm shadow-indigo-500/20'
+                    : 'bg-white/85 text-slate-600 border-slate-200/80 hover:border-indigo-300 hover:text-indigo-700'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Server className={`w-4 h-4 shrink-0 ${isSelected ? 'text-indigo-100' : 'text-indigo-600'}`} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">{service.name}</div>
-                    <div
-                      className={`text-[10px] font-mono uppercase ${
-                        isSelected ? 'text-indigo-100' : 'text-slate-400'
-                      }`}
-                    >
-                      {service.role || service.type || 'service'}
-                    </div>
-                  </div>
-                </div>
+                <Server className="w-3 h-3 opacity-80" />
+                <span>{svc.name}</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono shrink-0 ${
-                    isSelected
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                    active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
                   }`}
                 >
-                  {serviceApis.length}
+                  {count}
                 </span>
               </button>
             );
           })}
         </div>
-      </SurfaceCard>
+      )}
 
-      {/* Right Column: Endpoint Explorer */}
-      <div className="lg:col-span-8 space-y-4">
-        <SurfaceCard className="p-3.5 flex items-center gap-3">
-          <Search className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter endpoints by path, HTTP method, or response field (e.g. user.email)..."
-            className="w-full bg-transparent text-slate-900 placeholder-slate-400 text-xs sm:text-sm font-mono focus:outline-none"
-          />
-          <span className="text-xs font-mono text-slate-500 shrink-0 px-2">
-            {filteredAPIs.length} shown
-          </span>
-        </SurfaceCard>
+      {/* Search & Method Filter Bar */}
+      <SurfaceCard className="p-3.5">
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search endpoints, response fields, file paths, or service names..."
+              className="w-full pl-10 pr-4 py-2 text-sm bg-slate-50/80 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-white/10 rounded-xl text-slate-800 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:focus:ring-amber-400/25 focus:border-indigo-400 dark:focus:border-amber-400/50 transition-all"
+            />
+          </div>
 
-        {filteredAPIs.length === 0 ? (
-          <SurfaceCard className="p-10 text-center text-slate-500 text-sm">
-            No APIs match your filter criteria.
-          </SurfaceCard>
-        ) : (
-          <StaggerGrid className="space-y-3.5">
-            {filteredAPIs.map((api) => {
-              const serviceName = api.serviceId.split(':').pop() || api.serviceId;
-              const fields = api.responseFields || [];
-              const accent = getMethodAccent(api.method);
-
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-medium text-slate-400 flex items-center gap-1 mr-1">
+              <Filter className="w-3.5 h-3.5" />
+              Method:
+            </span>
+            {['ALL', ...availableMethods].map((method) => {
+              const active = selectedMethod === method;
               return (
-                <StaggerItem key={api.id}>
-                  <SurfaceCard hover className="p-5 relative overflow-hidden space-y-3">
-                    <div className={`absolute left-0 top-0 bottom-0 w-1 ${accent.bar}`} />
-
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pl-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-xs font-mono font-semibold border shrink-0 ${accent.badge}`}
-                        >
-                          {api.method}
-                        </span>
-                        <span className="font-mono text-slate-900 font-semibold text-sm sm:text-base truncate">
-                          {api.endpoint}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex items-center gap-1.5 text-xs font-mono text-slate-500">
-                          <FileCode className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{serviceName}</span>
-                          <span>•</span>
-                          <span>L{api.lineNumber}</span>
-                        </div>
-
-                        {onProposeChange && (
-                          <button
-                            type="button"
-                            onClick={() => onProposeChange(api.id)}
-                            className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 hover:border-indigo-600 text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <GitCommit className="w-3.5 h-3.5" />
-                            Propose Change
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {api.snippet && (
-                      <div className="ml-2 p-3 rounded-xl bg-slate-900 text-slate-100 font-mono text-xs overflow-x-auto border border-slate-800">
-                        <code>{api.snippet}</code>
-                      </div>
-                    )}
-
-                    <div className="ml-2 flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <span className="text-xs text-slate-500 flex items-center gap-1 mr-1">
-                        <Tag className="w-3 h-3 text-indigo-500" />
-                        Fields ({fields.length}):
-                      </span>
-                      {fields.length > 0 ? (
-                        fields.map((field: string) => (
-                          <span
-                            key={field}
-                            className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-mono"
-                          >
-                            {field}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs font-mono text-slate-400 italic">none detected</span>
-                      )}
-                    </div>
-                  </SurfaceCard>
-                </StaggerItem>
+                <button
+                  key={method}
+                  type="button"
+                  onClick={() => setSelectedMethod(method)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all border ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {method}
+                </button>
               );
             })}
-          </StaggerGrid>
-        )}
-      </div>
+          </div>
+        </div>
+      </SurfaceCard>
+
+      {/* Endpoint Cards */}
+      {filteredApis.length === 0 ? (
+        <EmptyState
+          icon={<Search className="w-6 h-6" />}
+          title="No Matching Endpoints"
+          description="Try clearing your search query or switching the service/HTTP method filter."
+        />
+      ) : (
+        <StaggerGrid className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {filteredApis.map((api) => {
+            const service = serviceMap.get(api.serviceId);
+            const methodKey = api.method.toUpperCase();
+            const methodBadge =
+              METHOD_STYLES[methodKey] ??
+              'bg-slate-100 text-slate-700 border-slate-200';
+            const fields = api.responseFields ?? [];
+
+            return (
+              <StaggerItem key={api.id}>
+                <SurfaceCard className="p-5 h-full flex flex-col justify-between hover:border-indigo-300/80 hover:shadow-md transition-all group">
+                  <div className="space-y-3.5">
+                    {/* Top Row: Method + Endpoint + Action */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded-md border ${methodBadge}`}
+                          >
+                            {methodKey}
+                          </span>
+                          <code className="text-sm font-mono font-semibold text-slate-900 dark:text-white break-all">
+                            {api.endpoint}
+                          </code>
+                        </div>
+
+                        <div className="flex items-center gap-2 mt-2 text-xs text-slate-500 dark:text-zinc-400 flex-wrap">
+                          {service && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-700 dark:text-zinc-300 font-medium">
+                              <Server className="w-3 h-3 text-indigo-500 dark:text-amber-400" />
+                              {service.name}
+                            </span>
+                          )}
+                          {api.framework && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50/70 dark:bg-amber-500/15 text-indigo-700 dark:text-amber-200 font-medium">
+                              <Code2 className="w-3 h-3" />
+                              {api.framework}
+                            </span>
+                          )}
+                          {api.contractSource && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-50/80 text-cyan-700 font-medium">
+                              <Sparkles className="w-3 h-3" />
+                              {api.contractSource}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onProposeChange(api.id)}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white border border-indigo-200/70 hover:border-indigo-600 text-xs font-semibold transition-all cursor-pointer"
+                      >
+                        <span>Analyze</span>
+                        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      </button>
+                    </div>
+
+                    {/* Response Fields */}
+                    <div className="pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                        <span className="flex items-center gap-1">
+                          <Braces className="w-3.5 h-3.5 text-indigo-500" />
+                          Response Fields
+                        </span>
+                        <span className="tabular-nums text-slate-500">
+                          {fields.length} {fields.length === 1 ? 'field' : 'fields'}
+                        </span>
+                      </div>
+
+                      {fields.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {fields.slice(0, 14).map((field) => (
+                            <span
+                              key={field}
+                              className="px-2 py-0.5 rounded-md bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 text-xs font-mono text-slate-700 dark:text-zinc-200"
+                            >
+                              {field}
+                            </span>
+                          ))}
+                          {fields.length > 14 && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-xs font-medium text-slate-500 dark:text-zinc-400 tabular-nums">
+                              +{fields.length - 14} more
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-400 dark:text-zinc-500 italic">
+                          No explicit response fields inferred (dynamic or empty payload).
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Footer: File & Line */}
+                  <div className="mt-4 pt-2.5 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <FileCode2 className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 shrink-0" />
+                      <span className="font-mono truncate" title={api.filePath}>
+                        {api.filePath}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-zinc-300 shrink-0 tabular-nums">
+                      L{api.lineNumber}
+                    </span>
+                  </div>
+                </SurfaceCard>
+              </StaggerItem>
+            );
+          })}
+        </StaggerGrid>
+      )}
     </div>
   );
 }

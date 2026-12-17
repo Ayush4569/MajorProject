@@ -14,6 +14,25 @@ import type { ProposedChangePayload, ImpactAnalysisResult } from '../analyzer/im
 
 export const activeGraphs = new Map<string, ArchitectureGraph>();
 
+export async function findProjectIdByPath(projectPath: string): Promise<string | null> {
+  if (isDbConnected() && db) {
+    try {
+      const [existing] = await db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(eq(projects.path, projectPath));
+      if (existing) return existing.id;
+    } catch {
+      // Fallback
+    }
+  }
+
+  for (const [id, proj] of inMemStore.projects.entries()) {
+    if (proj.path === projectPath) return id;
+  }
+  return null;
+}
+
 export async function saveProjectAnalysis(projectRecord: any, graph: ArchitectureGraph): Promise<void> {
   inMemStore.projects.set(projectRecord.id, projectRecord);
   activeGraphs.set(projectRecord.id, graph);
@@ -21,6 +40,11 @@ export async function saveProjectAnalysis(projectRecord: any, graph: Architectur
   if (!isDbConnected() || !db) return;
 
   try {
+    // Delete previous children for this projectId so re-scanning updates cleanly without duplicate rows
+    await db.delete(services).where(eq(services.projectId, projectRecord.id));
+    await db.delete(dependencies).where(eq(dependencies.projectId, projectRecord.id));
+    await db.delete(codeReferences).where(eq(codeReferences.projectId, projectRecord.id));
+
     await db
       .insert(projects)
       .values({
@@ -41,7 +65,26 @@ export async function saveProjectAnalysis(projectRecord: any, graph: Architectur
         apisCount: projectRecord.apisCount || 0,
         referencesCount: projectRecord.referencesCount || 0
       })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: projects.id,
+        set: {
+          name: projectRecord.name,
+          isGitHub: Boolean(projectRecord.isGitHub),
+          githubOwner: projectRecord.githubOwner || null,
+          githubRepo: projectRecord.githubRepo || null,
+          githubBranch: projectRecord.githubBranch || null,
+          architectureType: projectRecord.architectureType || 'MONOLITH',
+          topology: projectRecord.topology || 'MONOLITH',
+          architectureReasons: projectRecord.architectureReasons || [],
+          detectedFrameworks: projectRecord.detectedFrameworks || [],
+          detectedLanguages: projectRecord.detectedLanguages || [],
+          analysisCoverage: projectRecord.analysisCoverage || null,
+          servicesCount: projectRecord.servicesCount || 0,
+          apisCount: projectRecord.apisCount || 0,
+          referencesCount: projectRecord.referencesCount || 0,
+          updatedAt: new Date()
+        }
+      });
 
     if (graph.services.length > 0) {
       await db

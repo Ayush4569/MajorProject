@@ -5,6 +5,7 @@ import { scanRepository } from '../analyzer/scanner.js';
 import { buildArchitectureGraph } from '../analyzer/graphBuilder.js';
 import {
   activeGraphs,
+  findProjectIdByPath,
   saveProjectAnalysis,
   listProjects,
   getProjectDetails,
@@ -28,7 +29,8 @@ projectsRouter.post('/scan', async (req, res) => {
       return res.status(400).json({ error: `Directory not found at path: ${targetPath}` });
     }
 
-    const projectId = `proj_${Date.now()}`;
+    const existingId = await findProjectIdByPath(targetPath);
+    const projectId = existingId || `proj_${Date.now()}`;
     const projectName = path.basename(path.resolve(targetPath));
 
     const scanResult = scanRepository(targetPath);
@@ -83,9 +85,18 @@ projectsRouter.get('/:id', async (req, res) => {
     return res.status(404).json({ error: 'Project not found' });
   }
 
+  const graph = await getOrLoadGraph(req.params.id);
+
   res.json({
     success: true,
     project: details.project,
+    architecture: graph?.architecture || {
+      architectureType: details.project.architectureType,
+      topology: details.project.topology,
+      reasons: details.project.architectureReasons || [],
+      detectedFrameworks: details.project.detectedFrameworks || [],
+      detectedLanguages: details.project.detectedLanguages || []
+    },
     services: details.services,
     apis: details.apis,
     codeReferences: details.codeReferences

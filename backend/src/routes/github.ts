@@ -7,7 +7,7 @@ import {
 } from '../services/githubService.js';
 import { scanRepository } from '../analyzer/scanner.js';
 import { buildArchitectureGraph } from '../analyzer/graphBuilder.js';
-import { saveProjectAnalysis } from '../db/repository.js';
+import { findProjectIdByPath, saveProjectAnalysis } from '../db/repository.js';
 
 export const githubRouter = Router();
 
@@ -93,7 +93,8 @@ githubRouter.post('/analyze', async (req, res) => {
     // 1. Fetch & Extract GitHub Repository to Temporary Analysis Workspace
     const targetPath = await fetchGitHubRepoWorkspace(token, owner, repo, branch);
 
-    const projectId = `proj_gh_${Date.now()}`;
+    const existingId = await findProjectIdByPath(targetPath);
+    const projectId = existingId || `proj_gh_${Date.now()}`;
     const projectName = `${owner}/${repo} (${branch})`;
 
     // 2. Scan Repository & Detect Architecture
